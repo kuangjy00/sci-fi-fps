@@ -5,7 +5,7 @@ import {
   ITEM_MAX_STACK,
   ItemId,
 } from './Weapons';
-import { EnemyKind } from './Enemy';
+import { EnemyKind, ELITE_AFFIX_META } from './Enemy';
 import {
   WaveModifier,
   SchoolId,
@@ -155,6 +155,10 @@ export class Hud {
   private tcDashEl = document.getElementById('tc-dash') as HTMLElement;
   private bossBarEl = document.getElementById('boss-bar') as HTMLElement;
   private bossFillEl = document.getElementById('boss-fill') as HTMLElement;
+  private bossLabelEl = document.querySelector(
+    '#boss-bar .boss-label'
+  ) as HTMLElement;
+  private bossLabelCache = -1;
 
   // M3:任务事件指示条
   private missionHudEl = document.getElementById('mission-hud') as HTMLElement;
@@ -506,13 +510,21 @@ export class Hud {
     this.comboEl.textContent = `连杀 ×${streak} · 积分 ×${mult.toFixed(1)}`;
   }
 
-  setBoss(hp: number | null, maxHp: number): void {
+  /** M5:BOSS 血条附带阶段标签(1/2/3)。 */
+  setBoss(hp: number | null, maxHp: number, phase = 1): void {
     if (hp === null) {
       this.bossBarEl.classList.add('hidden');
+      this.bossLabelCache = -1;
       return;
     }
     this.bossBarEl.classList.remove('hidden');
     this.bossFillEl.style.width = `${Math.max(0, (hp / maxHp) * 100)}%`;
+    if (this.bossLabelCache !== phase) {
+      this.bossLabelCache = phase;
+      this.bossLabelEl.textContent =
+        phase >= 3 ? 'BOSS · 最终阶段' : phase === 2 ? 'BOSS · 第二阶段' : 'BOSS';
+      this.bossLabelEl.style.color = phase >= 3 ? '#ff2244' : '';
+    }
   }
 
   /** M3:显示/隐藏任务指示条(info=null 隐藏)。 */
@@ -620,11 +632,15 @@ export class Hud {
       ctx.restore();
     }
     for (const b of blips) {
+      // M5:精英用词缀色大点,普通单位维持类型色
+      const color = b.elite
+        ? ELITE_AFFIX_META[b.elite].css
+        : RADAR_COLORS[b.kind];
       plot(
         b.x,
         b.z,
-        RADAR_COLORS[b.kind],
-        b.kind === 'boss' ? 5 : b.kind === 'tank' ? 4 : 3
+        color,
+        b.kind === 'boss' ? 5 : b.elite || b.kind === 'tank' ? 4 : 3
       );
     }
 

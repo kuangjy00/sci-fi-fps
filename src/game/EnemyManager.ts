@@ -1,5 +1,12 @@
 import * as THREE from 'three';
-import { Enemy, EnemyCallbacks, EnemyKind, EnemyStats, ENEMY_GLOW } from './Enemy';
+import {
+  Enemy,
+  EnemyCallbacks,
+  EnemyKind,
+  EnemyStats,
+  ENEMY_GLOW,
+  EliteAffix,
+} from './Enemy';
 import { Effects } from './Effects';
 import { Arena } from './Arena';
 import { ARENA_HALF, WALL_HEIGHT } from './constants';
@@ -19,11 +26,34 @@ interface Projectile {
   life: number;
 }
 
-/** M3:编队出场条目 — pause 为该敌前的停顿(制造喘息/爆发节奏),side 决定包抄方向。 */
+/** M3:编队出场条目 — pause 为该敌前的停顿(制造喘息/爆发节奏),side 决定包抄方向。
+ * M5:elite 为精英词缀(限量转换,不增加总数)。 */
 interface SpawnEntry {
   kind: EnemyKind;
   pause: number;
   side: 'far' | 'flank';
+  elite?: EliteAffix;
+}
+
+/** M5:锁定激光演出状态。 */
+interface LaserState {
+  boss: Enemy;
+  target: THREE.Vector3;
+  t: number;
+  firing: boolean;
+  hitDone: boolean;
+  line: THREE.Mesh;
+  beam: THREE.Mesh | null;
+}
+
+/** M5:轨道轰炸演出状态。 */
+interface OrbitalState {
+  points: THREE.Vector3[];
+  damage: number;
+  t: number;
+  rings: THREE.Mesh[];
+  strikeLeft: number;
+  strikeTimer: number;
 }
 
 interface Drop {
@@ -38,6 +68,8 @@ export interface RadarBlip {
   x: number;
   z: number;
   kind: EnemyKind;
+  /** M5:精英词缀(普通敌人为 null,雷达用词缀色区分)。 */
+  elite: EliteAffix | null;
 }
 
 export interface DropPos {
@@ -59,8 +91,12 @@ export class EnemyManager {
 
   onPlayerDamage: (damage: number) => void = () => {};
   onEnemyShoot: () => void = () => {};
-  onEnemyKilled: (kind: EnemyKind, wave: number, pos: THREE.Vector3) => void =
-    () => {};
+  onEnemyKilled: (
+    kind: EnemyKind,
+    wave: number,
+    pos: THREE.Vector3,
+    affix: EliteAffix | null
+  ) => void = () => {};
   onWaveStart: (wave: number) => void = () => {};
   onWaveClear: (wave: number) => void = () => {};
   onIntermission: (secondsLeft: number) => void = () => {};
@@ -71,7 +107,16 @@ export class EnemyManager {
   ) => void = () => {};
   onExplosion: (strength: number) => void = () => {};
   onWaveModifier: (mod: WaveModifier | null) => void = () => {};
-  onBossEnrage: (enemy: Enemy) => void = () => {};
+  /** M5:BOSS 阶段切换(2/3)。 */
+  onBossPhase: (phase: number) => void = () => {};
+  /** M5:精英敌人登场。 */
+  onEliteSpawn: (affix: EliteAffix) => void = () => {};
+  /** M5:BOSS 特殊攻击预警(laser/orbital)。 */
+  onBossWarn: (kind: 'laser' | 'orbital') => void = () => {};
+  /** M5:护盾体破盾。 */
+  onShieldBreak: (pos: THREE.Vector3) => void = () => {};
+  /** M5:激光进入发射段。 */
+  onLaserFire: () => void = () => {};
   /** M3:任务事件开始/结束(奖励结算在 Game 侧)。 */
   onMissionStart: (type: MissionType) => void = () => {};
   onMissionEnd: (type: MissionType, success: boolean, reason: string) => void =
@@ -119,6 +164,9 @@ export class EnemyManager {
   private spawnTimer = 0;
   private lastPlayerX = 0;
   private lastPlayerZ = 0;
+  /** M5:BOSS 特殊攻击演出状态(同类同时只允许一个)。 */
+  private laser: LaserState | null = null;
+  private orbital: OrbitalState | null = null;
   /** M3:最近一帧的场地引用(任务生成敌人时取出生点)。 */
   private arenaRef: Arena | null = null;
   private phase: 'idle' | 'spawning' | 'combat' | 'intermission' = 'idle';
@@ -136,9 +184,10 @@ export class EnemyManager {
       this.removeEnemy(enemy);
       this.explodeAt(pos, enemy.stats, 1);
     },
-    enrage: (enemy) => {
-      this.onBossEnrage(enemy);
+    phaseShift: (_boss, phase) => {
+      this.onBossPhase(phase);
     },
+    bossAttack: (boss, kind) => this.startBossSpecial(boss, kind),
   };
 
   constructor(scene: THREE.Scene, effects: Effects) {
@@ -194,6 +243,7 @@ export class EnemyManager {
       x: e.group.position.x,
       z: e.group.position.z,
       kind: e.kind,
+      elite: e.affix,
     }));
   }
 
@@ -217,6 +267,7 @@ export class EnemyManager {
     this.wave = 0;
     this.spawnQueue = [];
     this.spawnTimer = 0;
+    this.cancelBossSpecials();
     this.mod = null;
     this.lastModId = '';
     this.mission.debugAbort();
@@ -284,17 +335,30 @@ export class EnemyManager {
       this.mission.update(dt, playerPos);
     }
 
+    // M5:BOSS 特殊攻击演出(预警线/轰炸圈)始终推进到结算完毕
+    this.updateLaser(dt, playerPos);
+    this.updateOrbital(dt);
+
     this.updateProjectiles(dt, playerPos, arena.obstacles);
     this.updateDrops(dt, playerPos);
   }
 
   applyDamage(enemy: Enemy, damage: number): boolean {
     const dead = enemy.hit(damage);
+    // M5:护盾刚被击破 — 蓝色碎盾反馈(未致死也会触发)
+    if (enemy.consumeShieldBreak()) {
+      const p = enemy.group.position.clone();
+      const chest = new THREE.Vector3(p.x, 1.1, p.z);
+      this.effects.addRing(p, 0x44aaff, 2.4);
+      this.effects.addSparks(chest, 0x44aaff, 10);
+      this.onShieldBreak(chest);
+    }
     if (!dead) return false;
 
     const kind = enemy.kind;
     const pos = enemy.group.position.clone();
     const stats = enemy.stats;
+    const affix = enemy.affix;
 
     // M3:悬赏猎杀判定(先于移除,保证精英引用有效)
     this.mission.notifyKill(enemy);
@@ -310,12 +374,20 @@ export class EnemyManager {
     );
     this.effects.addRing(pos, glow, kind === 'boss' ? 4 : kind === 'tank' ? 2.6 : 1.8);
     this.removeEnemy(enemy);
-    this.maybeDrop(pos, kind);
-    this.onEnemyKilled(kind, this.wave, pos);
+    this.maybeDrop(pos, kind, affix);
+    this.onEnemyKilled(kind, this.wave, pos, affix);
 
     if (kind === 'kamikaze') {
       // 被击毁时也会爆炸,近身击杀有风险
       this.explodeAt(pos, stats, 0.6);
+    }
+    if (affix === 'volatile') {
+      // M5:爆裂词缀 — 死亡引爆,贴脸补枪有风险
+      this.explodeAt(
+        pos,
+        { ...stats, explodeRadius: 2.8 },
+        0.85
+      );
     }
     if (kind === 'splitter') {
       // B1:死亡分裂成两只小侦察兵
@@ -369,6 +441,7 @@ export class EnemyManager {
     this.enemies = [];
     for (const p of this.projectiles) this.scene.remove(p.mesh);
     this.projectiles = [];
+    this.cancelBossSpecials();
     this.startWave(Math.max(1, Math.min(99, Math.floor(n))));
   }
 
@@ -456,6 +529,24 @@ export class EnemyManager {
         side: i % 2 === 1 ? 'flank' : 'far',
       })
     );
+
+    // M5:精英词缀 — 第 3 波起限量把主力/收尾中的普通单位转换为精英变体,
+    // 不增加敌人总数;自爆兵已有死亡爆炸,不再叠加爆裂词缀。
+    if (n >= 3) {
+      const budget = Math.min(1 + Math.floor((n - 3) / 4), 3);
+      const groupAEnd = groupA.length;
+      const allKinds = [...groupA, ...groupB, ...groupC];
+      const eligible: number[] = [];
+      for (let i = groupAEnd; i < allKinds.length; i++) {
+        if (allKinds[i] !== 'kamikaze') eligible.push(i);
+      }
+      shuffle(eligible);
+      const affixPool: EliteAffix[] = ['frenzy', 'bulwark', 'volatile'];
+      shuffle(affixPool);
+      for (let i = 0; i < Math.min(budget, eligible.length); i++) {
+        q[eligible[i]].elite = affixPool[i % affixPool.length];
+      }
+    }
     return q;
   }
 
@@ -599,15 +690,22 @@ export class EnemyManager {
   private spawnOne(spawnPoints: THREE.Vector3[]): void {
     const entry = this.spawnQueue.shift();
     if (!entry) return;
-    const enemy = this.spawnEnemyAt(entry.side, this.buildStats(entry.kind, this.wave), spawnPoints);
+    const enemy = this.spawnEnemyAt(
+      entry.side,
+      this.buildStats(entry.kind, this.wave),
+      spawnPoints,
+      entry.elite ?? null
+    );
     this.enemies.push(enemy);
+    if (enemy.affix) this.onEliteSpawn(enemy.affix);
   }
 
   /** M3:按出生策略生成敌人 — far=最远出生点,flank=最近出生点(近身包抄)。 */
   private spawnEnemyAt(
     side: 'far' | 'flank',
     stats: EnemyStats,
-    spawnPoints: THREE.Vector3[]
+    spawnPoints: THREE.Vector3[],
+    affix: EliteAffix | null = null
   ): Enemy {
     let best = spawnPoints[0];
     let bestDist = side === 'far' ? -1 : Infinity;
@@ -618,7 +716,7 @@ export class EnemyManager {
         best = p;
       }
     }
-    const enemy = new Enemy(best, stats);
+    const enemy = new Enemy(best, stats, affix);
     enemy.group.traverse((obj) => {
       obj.userData.enemy = enemy;
     });
@@ -653,6 +751,10 @@ export class EnemyManager {
   private removeEnemy(enemy: Enemy): void {
     const idx = this.enemies.indexOf(enemy);
     if (idx >= 0) this.enemies.splice(idx, 1);
+    // M5:BOSS 死亡立即收起激光演出(轨道轰炸已呼叫到天基,照常落地)
+    if (enemy.kind === 'boss' && this.laser?.boss === enemy) {
+      this.clearLaser();
+    }
     enemy.dispose();
   }
 
@@ -712,13 +814,256 @@ export class EnemyManager {
     }
   }
 
-  private maybeDrop(pos: THREE.Vector3, kind: EnemyKind): void {
+  // ---------------- M5:BOSS 特殊攻击演出 ----------------
+
+  private enemyEye(boss: Enemy): THREE.Vector3 {
+    const p = boss.group.position;
+    return new THREE.Vector3(p.x, 1.6 * boss.stats.scale, p.z);
+  }
+
+  /** 把单位高度圆柱网格摆到 a→b 线段上。 */
+  private setSegment(
+    mesh: THREE.Mesh,
+    a: THREE.Vector3,
+    b: THREE.Vector3
+  ): void {
+    const up = new THREE.Vector3(0, 1, 0);
+    const dir = new THREE.Vector3().subVectors(b, a);
+    const len = dir.length();
+    if (len < 0.01) return;
+    mesh.position.copy(a).addScaledVector(dir, 0.5);
+    mesh.quaternion.setFromUnitVectors(up, dir.normalize());
+    mesh.scale.set(1, len, 1);
+  }
+
+  /** BOSS 请求特殊攻击:同类演出同时只允许一个,返回是否受理。 */
+  private startBossSpecial(
+    boss: Enemy,
+    kind: 'laser' | 'orbital'
+  ): boolean {
+    if (boss.hp <= 0) return false;
+    if (kind === 'laser') {
+      if (this.laser) return false;
+      const eye = this.enemyEye(boss);
+      // 预警终点锁定施放瞬间的玩家位置,给走位留出反应窗口
+      const target = new THREE.Vector3(this.lastPlayerX, eye.y, this.lastPlayerZ);
+      const line = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.035, 0.035, 1, 4, 1, true),
+        new THREE.MeshBasicMaterial({
+          color: 0xff3344,
+          transparent: true,
+          opacity: 0.5,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        })
+      );
+      this.scene.add(line);
+      this.laser = {
+        boss,
+        target,
+        t: 1.3,
+        firing: false,
+        hitDone: false,
+        line,
+        beam: null,
+      };
+      this.onBossWarn('laser');
+      return true;
+    }
+
+    if (this.orbital) return false;
+    const n = boss.bossPhase >= 3 ? 5 : 3;
+    const limit = ARENA_HALF - 2.5;
+    const clamp = (v: number): number => Math.max(-limit, Math.min(limit, v));
+    const cx = clamp(this.lastPlayerX);
+    const cz = clamp(this.lastPlayerZ);
+    const points: THREE.Vector3[] = [new THREE.Vector3(cx, 0, cz)];
+    for (let i = 1; i < n; i++) {
+      const ang = this.rng() * Math.PI * 2;
+      const r = 3 + this.rng() * 4.5;
+      points.push(
+        new THREE.Vector3(
+          clamp(cx + Math.cos(ang) * r),
+          0,
+          clamp(cz + Math.sin(ang) * r)
+        )
+      );
+    }
+    const rings: THREE.Mesh[] = [];
+    for (const p of points) {
+      const ring = new THREE.Mesh(
+        new THREE.RingGeometry(2.2, 2.6, 32),
+        new THREE.MeshBasicMaterial({
+          color: 0xff2244,
+          transparent: true,
+          opacity: 0.7,
+          side: THREE.DoubleSide,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        })
+      );
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.set(p.x, 0.05, p.z);
+      this.scene.add(ring);
+      rings.push(ring);
+    }
+    this.orbital = {
+      points,
+      damage: Math.round(boss.stats.damage * 1.15),
+      t: 1.7,
+      rings,
+      strikeLeft: points.length,
+      strikeTimer: 0,
+    };
+    this.onBossWarn('orbital');
+    return true;
+  }
+
+  private updateLaser(dt: number, playerPos: THREE.Vector3): void {
+    const st = this.laser;
+    if (!st) return;
+    const eye = this.enemyEye(st.boss);
+    st.t -= dt;
+
+    if (!st.firing) {
+      // 预警段:细红线从 BOSS 指向锁定终点,脉动提醒
+      const lineMat = st.line.material as THREE.MeshBasicMaterial;
+      this.setSegment(st.line, eye, st.target);
+      lineMat.opacity = 0.3 + 0.3 * Math.abs(Math.sin(performance.now() * 0.02));
+      if (st.t <= 0) {
+        // 进入发射段:换粗光束,方向锁定为预警终点
+        st.firing = true;
+        st.t = 0.55;
+        st.line.visible = false;
+        const dir = new THREE.Vector3().subVectors(st.target, eye);
+        dir.y = 0;
+        dir.normalize();
+        st.beam = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.22, 0.22, 1, 6, 1, true),
+          new THREE.MeshBasicMaterial({
+            color: 0xff4455,
+            transparent: true,
+            opacity: 0.9,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+          })
+        );
+        this.scene.add(st.beam);
+        this.setSegment(st.beam, eye, eye.clone().addScaledVector(dir, 40));
+        this.effects.addSparks(eye, 0xff4455, 6);
+        this.onLaserFire();
+      }
+      return;
+    }
+
+    // 发射段:光束跟随 BOSS 朝向锁定方向;走廊内单次命中
+    const dir = new THREE.Vector3().subVectors(st.target, eye);
+    dir.y = 0;
+    const len = dir.length();
+    dir.normalize();
+    if (st.beam) {
+      this.setSegment(st.beam, eye, eye.clone().addScaledVector(dir, 40));
+    }
+    if (!st.hitDone && len > 0.5) {
+      const toPx = playerPos.x - eye.x;
+      const toPz = playerPos.z - eye.z;
+      const proj = toPx * dir.x + toPz * dir.z;
+      if (proj > 0 && proj < len + 1.5) {
+        const perp = Math.abs(toPx * dir.z - toPz * dir.x);
+        if (perp < 1.0) {
+          st.hitDone = true;
+          this.onPlayerDamage(Math.round(st.boss.stats.damage * 1.2));
+          this.effects.addSparks(playerPos.clone().setY(1.2), 0xff4455, 8);
+        }
+      }
+    }
+    if (st.t <= 0) this.clearLaser();
+  }
+
+  private clearLaser(): void {
+    const st = this.laser;
+    if (!st) return;
+    for (const m of [st.line, st.beam]) {
+      if (!m) continue;
+      this.scene.remove(m);
+      m.geometry.dispose();
+      (m.material as THREE.Material).dispose();
+    }
+    this.laser = null;
+  }
+
+  private updateOrbital(dt: number): void {
+    const st = this.orbital;
+    if (!st) return;
+    st.t -= dt;
+
+    if (st.t > 0) {
+      // 预警段:红圈脉动并略微收缩,提示安全区在圈外
+      const pulse = 0.5 + 0.5 * Math.sin(performance.now() * 0.015);
+      const shrink = 1 - 0.12 * (1 - Math.max(0, st.t) / 1.7);
+      for (const r of st.rings) {
+        (r.material as THREE.MeshBasicMaterial).opacity = 0.35 + 0.45 * pulse;
+        r.scale.setScalar(shrink);
+      }
+      return;
+    }
+
+    // 落地段:依次引爆(间隔 0.14 秒),圈内玩家按距离结算伤害
+    st.strikeTimer -= dt;
+    if (st.strikeLeft > 0 && st.strikeTimer <= 0) {
+      st.strikeTimer = 0.14;
+      const p = st.points[st.points.length - st.strikeLeft];
+      st.strikeLeft--;
+      this.effects.addExplosion(new THREE.Vector3(p.x, 1, p.z), 2.6);
+      this.effects.addRing(p, 0xff3344, 3.4);
+      const radius = 3.0;
+      const d = Math.hypot(p.x - this.lastPlayerX, p.z - this.lastPlayerZ);
+      if (d < radius) {
+        const t = 1 - d / radius;
+        this.onPlayerDamage(Math.round(st.damage * (0.55 + 0.45 * t)));
+      }
+      this.onExplosion(0.5);
+    }
+    if (st.strikeLeft <= 0) this.clearOrbital();
+  }
+
+  private clearOrbital(): void {
+    const st = this.orbital;
+    if (!st) return;
+    for (const r of st.rings) {
+      this.scene.remove(r);
+      r.geometry.dispose();
+      (r.material as THREE.Material).dispose();
+    }
+    this.orbital = null;
+  }
+
+  private cancelBossSpecials(): void {
+    this.clearLaser();
+    this.clearOrbital();
+  }
+
+  private maybeDrop(
+    pos: THREE.Vector3,
+    kind: EnemyKind,
+    affix: EliteAffix | null = null
+  ): void {
     if (kind === 'boss') {
       this.spawnDrop('health', 50, pos);
       this.spawnDrop('credit', 300, pos);
       return;
     }
     const dm = (this.mod?.dropMul ?? 1) * this.dropBonusMul;
+    if (affix) {
+      // M5:精英必掉高价值积分,另有较高几率掉生命
+      this.spawnDrop(
+        'credit',
+        Math.round((90 + this.wave * 9) * dm),
+        pos
+      );
+      if (this.rng() < 0.3) this.spawnDrop('health', 20, pos);
+      return;
+    }
     const roll = this.rng();
     if (roll < 0.13 * dm) {
       this.spawnDrop('health', 25, pos);

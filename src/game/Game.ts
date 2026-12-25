@@ -8,7 +8,7 @@ import { HazardSystem } from './Hazards';
 import { Player } from './Player';
 import { Weapon } from './Weapon';
 import { EnemyManager } from './EnemyManager';
-import { Enemy, EnemyKind } from './Enemy';
+import { Enemy, EnemyKind, ELITE_AFFIX_META } from './Enemy';
 import { Effects } from './Effects';
 import { FloatText } from './FloatText';
 import { Hud, ShopData, ShopUpgradeView } from './HUD';
@@ -1150,7 +1150,7 @@ export class Game {
       if (this.state === 'playing') this.audio.enemyShoot();
     };
 
-    this.enemies.onEnemyKilled = (kind, wave, pos) => {
+    this.enemies.onEnemyKilled = (kind, wave, pos, affix) => {
       this.streak++;
       this.comboWindow = COMBO.window + 1.5 * (this.buffs.combo ?? 0);
       this.comboTimer = this.comboWindow;
@@ -1161,9 +1161,18 @@ export class Game {
         this.audio.comboTier(tierIdx);
       }
       const mult = this.comboMult();
+      // M5:精英词缀敌人奖励 ×2.5
+      const eliteMul = affix ? 2.5 : 1;
       const gain = Math.round(
-        this.baseKillReward(kind, wave) * mult * this.enemies.rewardMul
+        this.baseKillReward(kind, wave) * mult * this.enemies.rewardMul * eliteMul
       );
+      if (affix) {
+        this.audio.comboTier(3);
+        this.floatTextAtView(
+          `精英讨伐:${ELITE_AFFIX_META[affix].name} 奖励 ×2.5`,
+          ELITE_AFFIX_META[affix].css
+        );
+      }
       this.score += gain;
       this.credits += gain;
       this.audio.enemyDeath();
@@ -1199,12 +1208,48 @@ export class Game {
       this.grantRandomBuff();
     };
 
-    this.enemies.onBossEnrage = () => {
-      this.audio.bossSpawn();
+    // M5:BOSS 三阶段切换 — 停顿+号角+横幅提示,不锁玩家
+    this.enemies.onBossPhase = (phase) => {
+      this.audio.bossPhase();
       this.player.addShake();
-      this.hud.damageFlash();
-      this.hud.waveBanner('BOSS 狂暴!');
-      this.floatTextAtView('BOSS 进入二阶段:移速与射速提升', '#ff5d7a');
+      const bossPos = this.enemies.boss?.group.position;
+      if (bossPos) this.effects.addRing(bossPos, 0xb46bff, 7);
+      if (phase === 2) {
+        this.hud.waveBanner('BOSS 第二阶段');
+        this.floatTextAtView('BOSS 解锁:锁定激光 与 轨道轰炸 — 看预警躲!', '#ff5d7a');
+      } else {
+        this.hud.damageFlash();
+        this.hud.waveBanner('BOSS 最终阶段 · 狂暴!');
+        this.floatTextAtView('BOSS 陷入狂暴:移速射速提升,弹幕成环', '#ff2244');
+      }
+    };
+
+    // M5:精英登场/破盾/BOSS 攻击预警的即时反馈
+    this.enemies.onEliteSpawn = (affix) => {
+      const meta = ELITE_AFFIX_META[affix];
+      this.audio.eliteSpawn();
+      this.floatTextAtView(
+        `⚠ 精英敌人:${meta.name} — ${meta.desc}`,
+        meta.css
+      );
+    };
+
+    this.enemies.onShieldBreak = () => {
+      this.audio.shieldBreak();
+    };
+
+    this.enemies.onLaserFire = () => {
+      this.audio.laserFire();
+    };
+
+    this.enemies.onBossWarn = (kind) => {
+      if (kind === 'laser') {
+        this.audio.bossCharge();
+        this.floatTextAtView('⚠ 锁定激光充能 — 横向移动离开红线!', '#ff5d7a');
+      } else {
+        this.audio.orbitalWarn();
+        this.floatTextAtView('⚠ 轨道轰炸来袭 — 立即离开红圈!', '#ff5d7a');
+      }
     };
 
     this.enemies.onWaveModifier = (mod) => {
@@ -1218,6 +1263,8 @@ export class Game {
       if (wave % 5 === 0) {
         this.audio.bossSpawn();
         this.hud.waveBanner('BOSS 来袭');
+        // M5:三阶段高潮战预告
+        this.floatTextAtView('三阶段泰坦 — 血量越低,攻击越凶狠', '#b46bff');
       } else {
         this.audio.waveStart();
         this.hud.waveBanner(`第 ${wave} 波来袭`);
@@ -1673,7 +1720,11 @@ export class Game {
     );
 
     const boss = this.enemies.boss;
-    this.hud.setBoss(boss ? boss.hp : null, boss ? boss.maxHp : 1);
+    this.hud.setBoss(
+      boss ? boss.hp : null,
+      boss ? boss.maxHp : 1,
+      boss ? boss.bossPhase : 1
+    );
 
     // M3:任务指示条 — 进度/副文本/朝目标的相对方向箭头
     const snap = this.enemies.missionSnapshot;

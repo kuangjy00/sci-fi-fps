@@ -251,6 +251,44 @@ export class AudioSystem {
     this.tone({ type: 'sine', from: 150, to: 42, dur: 0.24, vol: 0.32 });
   }
 
+  // ---------------- M5:精英词缀 / BOSS 三阶段音效 ----------------
+
+  /** 精英敌人登场的紧凑双音警示。 */
+  eliteSpawn(): void {
+    this.tone({ type: 'square', from: 520, to: 520, dur: 0.08, vol: 0.14 });
+    this.tone({ type: 'square', from: 780, to: 780, dur: 0.1, vol: 0.14, delay: 0.09 });
+  }
+
+  /** 护盾体破盾的玻璃质感碎裂声。 */
+  shieldBreak(): void {
+    this.noise({ dur: 0.16, vol: 0.24, filter: 'highpass', from: 2600, to: 5200 });
+    this.tone({ type: 'sine', from: 1600, to: 500, dur: 0.14, vol: 0.16 });
+  }
+
+  /** 锁定激光充能的上行锯齿扫频(预警期播放)。 */
+  bossCharge(): void {
+    this.tone({ type: 'sawtooth', from: 200, to: 1400, dur: 1.25, vol: 0.12 });
+  }
+
+  /** 激光开火的撕裂声。 */
+  laserFire(): void {
+    this.tone({ type: 'sawtooth', from: 1800, to: 300, dur: 0.4, vol: 0.2 });
+    this.noise({ dur: 0.35, vol: 0.2, filter: 'bandpass', from: 900, to: 2400 });
+  }
+
+  /** 轨道轰炸预警的下行呼啸。 */
+  orbitalWarn(): void {
+    this.tone({ type: 'sine', from: 1500, to: 350, dur: 0.9, vol: 0.13 });
+    this.tone({ type: 'square', from: 300, to: 300, dur: 0.1, vol: 0.12, delay: 0.95 });
+  }
+
+  /** BOSS 阶段切换的低沉号角。 */
+  bossPhase(): void {
+    this.tone({ type: 'sawtooth', from: 110, to: 110, dur: 0.3, vol: 0.22 });
+    this.tone({ type: 'sawtooth', from: 165, to: 165, dur: 0.35, vol: 0.2, delay: 0.22 });
+    this.tone({ type: 'sawtooth', from: 220, to: 190, dur: 0.5, vol: 0.22, delay: 0.46 });
+  }
+
   /** 相位猎手启动的上行扫频。 */
   phaseBurst(): void {
     this.tone({ type: 'sine', from: 520, to: 1500, dur: 0.12, vol: 0.13 });
