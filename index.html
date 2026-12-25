@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <title>星际训练场 · Sci-Fi FPS</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎯</text></svg>" />
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
     html, body { width: 100%; height: 100%; overflow: hidden; background: #05070d; overscroll-behavior: none; }
@@ -149,20 +150,25 @@
     .board-score { color: #6ff7d2; font-weight: 700; font-variant-numeric: tabular-nums; min-width: 64px; text-align: right; }
 
     /* ---------- 昵称与按钮行 ---------- */
-    .btn-row { display: flex; gap: 14px; justify-content: center; }
+    .btn-row { display: flex; gap: 14px; justify-content: center; flex-wrap: wrap; }
     .overlay button.btn-secondary { background: rgba(14, 24, 38, .9); color: #9fc3d5; border: 1px solid rgba(64, 190, 230, .45); box-shadow: none; }
     #player-name { width: 180px; background: rgba(14, 24, 38, .9); border: 1px solid rgba(64, 190, 230, .45); border-radius: 6px; color: #cfe7ef; font-size: 14px; padding: 6px 10px; outline: none; font-family: inherit; }
     #player-name:focus { border-color: #6ff7d2; }
     .wlevel { font-size: 13px; color: #ffd166; }
 
-    /* ---------- 波次修饰符与抽卡 ---------- */
+    /* ---------- 波次修饰符 ---------- */
     #mod-pill { position: absolute; top: 54px; left: 50%; transform: translateX(-50%); background: rgba(40, 16, 10, .8); border: 1px solid rgba(255, 120, 80, .55); color: #ffb59d; padding: 4px 14px; border-radius: 4px; font-size: 12px; letter-spacing: 1px; white-space: nowrap; }
-    #draft-grid { display: flex; gap: 14px; justify-content: center; flex-wrap: wrap; margin-bottom: 8px; }
-    .draft-card { width: 216px; padding: 18px 14px; background: rgba(14, 24, 38, .9); border: 1px solid rgba(64, 190, 230, .35); border-radius: 8px; cursor: pointer; transition: transform .1s, border-color .1s, box-shadow .1s; }
-    .draft-card:hover { transform: translateY(-2px); border-color: rgba(111, 247, 210, .8); box-shadow: 0 0 16px rgba(60, 220, 180, .3); }
-    .draft-card .dc-icon { font-size: 26px; margin-bottom: 8px; }
-    .draft-card h3 { font-size: 16px; letter-spacing: 2px; color: #6ff7d2; margin-bottom: 6px; }
-    .draft-card p { font-size: 12px; color: #9fc3d5; line-height: 1.5; }
+
+    /* ---------- 开发者面板 ---------- */
+    #overlay-debug { cursor: default; }
+    .debug-panel { max-width: 560px; width: 92vw; }
+    .debug-grid { display: flex; flex-direction: column; gap: 10px; margin-bottom: 6px; }
+    .debug-row { display: flex; gap: 8px; justify-content: center; align-items: center; flex-wrap: wrap; }
+    .debug-row label { color: #9fc3d5; font-size: 13px; letter-spacing: 2px; }
+    .debug-row input[type="number"] { width: 72px; background: rgba(14, 24, 38, .9); border: 1px solid rgba(64, 190, 230, .45); border-radius: 6px; color: #cfe7ef; font-size: 14px; padding: 7px 8px; outline: none; font-family: inherit; text-align: center; }
+    .debug-row input[type="number"]:focus { border-color: #6ff7d2; }
+    .debug-row button { font-size: 13px; letter-spacing: 2px; padding: 9px 16px; }
+    #debug-message { min-height: 20px; font-size: 13px; color: #ff8d7a; letter-spacing: 1px; margin-bottom: 8px; }
 
     /* ---------- 触屏设备布局 ---------- */
     .controls-touch { display: none; }
@@ -193,9 +199,8 @@
     body.touch .shop-panel { padding: 18px 12px; }
     body.touch .shop-card { width: min(100%, 300px); }
     body.touch #mod-pill { top: 44px; font-size: 10px; }
-    body.touch .draft-card { width: min(46%, 240px); }
   </style>
-  <script type="module" crossorigin src="./assets/index-BW5jJTOy.js"></script>
+  <script type="module" crossorigin src="./assets/index-D1S1cveR.js"></script>
 </head>
 <body>
   <div id="app"></div>
@@ -282,9 +287,11 @@
       </div>
       <div class="btn-row">
         <button id="btn-start">开始游戏</button>
+        <button id="btn-daily" class="btn-secondary">每日挑战</button>
         <button id="btn-board" class="btn-secondary">排行榜</button>
         <button id="btn-music" class="btn-secondary">音乐：开</button>
       </div>
+      <p class="sub" style="margin: 14px 0 0; font-size: 12px;">每日挑战：今天所有人面对相同词缀、敌人与场地</p>
     </div>
   </div>
 
@@ -336,11 +343,29 @@
     </div>
   </div>
 
-  <div id="overlay-draft" class="overlay hidden">
-    <div class="panel">
-      <h1>波次清除</h1>
-      <p class="sub">选择一项强化</p>
-      <div id="draft-grid"></div>
+  <div id="overlay-debug" class="overlay hidden">
+    <div class="panel debug-panel">
+      <h1>开发者面板</h1>
+      <p class="sub">↑↑↓↓←→←→BA 或 Esc 关闭 · 平衡测试专用</p>
+      <div class="debug-grid">
+        <div class="debug-row">
+          <label for="dbg-wave">跳到波次</label>
+          <input type="number" id="dbg-wave" min="1" max="99" value="5" />
+          <button data-dbg="jump">跳转</button>
+          <button data-dbg="next">下一波</button>
+        </div>
+        <div class="debug-row">
+          <button data-dbg="credits">+2000 积分</button>
+          <button data-dbg="unlock">解锁全武器</button>
+        </div>
+        <div class="debug-row">
+          <button data-dbg="god" id="dbg-god">无敌:关</button>
+          <button data-dbg="clear">清场</button>
+          <button data-dbg="heal">满血满弹</button>
+        </div>
+      </div>
+      <p id="debug-message"></p>
+      <button id="btn-debug-close">返回游戏</button>
     </div>
   </div>
 
