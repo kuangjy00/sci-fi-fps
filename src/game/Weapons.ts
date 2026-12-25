@@ -98,6 +98,56 @@ export function getWeaponDef(id: string): WeaponDef | undefined {
   return WEAPON_DEFS.find((d) => d.id === id);
 }
 
+/** 单把武器的独立强化:每级伤害 +12%、射速 +4%、弹匣 +4、换弹 -5%。 */
+export const WEAPON_UPGRADE = {
+  maxLevel: 5,
+  damagePerLevel: 0.12,
+  ratePerLevel: 0.04,
+  magPerLevel: 4,
+  reloadPerLevel: 0.05,
+  cost: (level: number): number => 300 + level * 250,
+} as const;
+
+export type ItemId = 'medkit' | 'shield' | 'overload';
+
+export interface ItemDef {
+  id: ItemId;
+  name: string;
+  desc: string;
+  cost: number;
+  hotkey: string;
+  icon: string;
+}
+
+export const ITEM_DEFS: ItemDef[] = [
+  {
+    id: 'medkit',
+    name: '纳米医疗包',
+    desc: '立即回复 50 点生命',
+    cost: 150,
+    hotkey: '1',
+    icon: '✚',
+  },
+  {
+    id: 'shield',
+    name: '能量护盾',
+    desc: '6 秒内免疫所有伤害',
+    cost: 200,
+    hotkey: '2',
+    icon: '🛡',
+  },
+  {
+    id: 'overload',
+    name: '超载核心',
+    desc: '8 秒内武器伤害翻倍',
+    cost: 250,
+    hotkey: '3',
+    icon: '⚡',
+  },
+];
+
+export const ITEM_MAX_STACK = 3;
+
 export type UpgradeId = 'damage' | 'health' | 'speed';
 
 export interface UpgradeDef {

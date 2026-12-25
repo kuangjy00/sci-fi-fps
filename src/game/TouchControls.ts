@@ -27,11 +27,13 @@ export class TouchControls {
   private lookLastX = 0;
   private lookLastY = 0;
   private fireId: number | null = null;
+  private fireLastX = 0;
+  private fireLastY = 0;
 
   constructor(private cb: TouchCallbacks) {
     this.wireJoystick();
     this.wireLook();
-    this.wireButton(this.fireBtn, () => {}, (down) => this.cb.onFire(down));
+    this.wireFireButton();
     this.wireButton(document.getElementById('tc-jump')!, this.cb.onJump);
     this.wireButton(document.getElementById('tc-reload')!, this.cb.onReload);
     this.wireButton(document.getElementById('tc-dash')!, this.cb.onDash);
@@ -52,35 +54,42 @@ export class TouchControls {
     }
   }
 
-  /** 普通按钮:按下触发一次。hold 版用于持续型按钮(射击)。 */
-  private wireButton(
-    el: HTMLElement,
-    onTap: () => void,
-    onHold?: (down: boolean) => void
-  ): void {
-    if (onHold) {
-      el.addEventListener('pointerdown', (e) => {
-        e.preventDefault();
-        if (this.fireId !== null) return;
-        this.fireId = e.pointerId;
-        el.setPointerCapture(e.pointerId);
-        el.classList.add('active');
-        onHold(true);
-      });
-      const release = (e: PointerEvent): void => {
-        if (e.pointerId !== this.fireId) return;
-        this.fireId = null;
-        el.classList.remove('active');
-        onHold(false);
-      };
-      el.addEventListener('pointerup', release);
-      el.addEventListener('pointercancel', release);
-      return;
-    }
+  /** 普通按钮:按下触发一次。 */
+  private wireButton(el: HTMLElement, onTap: () => void): void {
     el.addEventListener('pointerdown', (e) => {
       e.preventDefault();
       onTap();
     });
+  }
+
+  /** 射击键:按住连射,同时按住期间滑动可拖动视角(边打边瞄准)。 */
+  private wireFireButton(): void {
+    const el = this.fireBtn;
+    el.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      if (this.fireId !== null) return;
+      this.fireId = e.pointerId;
+      el.setPointerCapture(e.pointerId);
+      el.classList.add('active');
+      this.fireLastX = e.clientX;
+      this.fireLastY = e.clientY;
+      this.cb.onFire(true);
+    });
+    el.addEventListener('pointermove', (e) => {
+      if (e.pointerId !== this.fireId) return;
+      e.preventDefault();
+      this.cb.onLook(e.clientX - this.fireLastX, e.clientY - this.fireLastY);
+      this.fireLastX = e.clientX;
+      this.fireLastY = e.clientY;
+    });
+    const release = (e: PointerEvent): void => {
+      if (e.pointerId !== this.fireId) return;
+      this.fireId = null;
+      el.classList.remove('active');
+      this.cb.onFire(false);
+    };
+    el.addEventListener('pointerup', release);
+    el.addEventListener('pointercancel', release);
   }
 
   private wireJoystick(): void {

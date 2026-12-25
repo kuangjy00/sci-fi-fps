@@ -14,7 +14,12 @@ import {
   getWeaponDef,
   UPGRADE_DEFS,
   UpgradeId,
+  WEAPON_UPGRADE,
+  ITEM_DEFS,
+  ITEM_MAX_STACK,
+  ItemId,
 } from './Weapons';
+import { submitScore, getPlayerName } from '../leaderboard';
 import {
   MAX_DELTA,
   DEFAULT_SENSITIVITY,
@@ -26,7 +31,7 @@ import {
   BASE_FOV,
 } from './constants';
 
-type GameState = 'menu' | 'playing' | 'paused' | 'dead' | 'shop';
+type GameState = 'menu' | 'playing' | 'paused' | 'dead' | 'shop' | 'board';
 
 const MOVE_KEYS = ['KeyW', 'KeyA', 'KeyS', 'KeyD'];
 
@@ -51,6 +56,10 @@ export class Game {
   private ownedWeapons = new Set<string>([DEFAULT_WEAPON.id]);
   private equippedId = DEFAULT_WEAPON.id;
   private upgrades: Record<UpgradeId, number> = { damage: 0, health: 0, speed: 0 };
+  private weaponLevels: Record<string, number> = {};
+  private items: Record<ItemId, number> = { medkit: 0, shield: 0, overload: 0 };
+  private shieldTime = 0;
+  private overloadTime = 0;
   private sensitivity = DEFAULT_SENSITIVITY;
   private intermissionText: string | null = null;
 
@@ -97,8 +106,13 @@ export class Game {
       onBuy: (id) => this.buyWeapon(id),
       onEquip: (id) => this.equipWeapon(id),
       onUpgrade: (id) => this.buyUpgrade(id as UpgradeId),
+      onWeaponUpgrade: (id) => this.buyWeaponUpgrade(id),
+      onBuyItem: (id) => this.buyItem(id),
+      onUseItem: (id) => this.useItem(id),
       onSensitivity: (v) => this.setSensitivity(v),
       onShopTab: () => this.audio.uiClick(),
+      onShowBoard: () => this.showBoard(),
+      onHideBoard: () => this.hideBoard(),
     });
     this.hud.setSensitivity(
       Math.round(DEFAULT_SENSITIVITY / SENSITIVITY_SCALE)
@@ -237,6 +251,24 @@ export class Game {
     // 桌面端界面在重新锁定成功后才关闭(见 onPointerLockChange);触屏在 requestLock 内直接恢复
   }
 
+  private boardReturn: 'menu' | 'dead' = 'menu';
+
+  private showBoard(): void {
+    if (this.state !== 'menu' && this.state !== 'dead') return;
+    this.boardReturn = this.state;
+    this.state = 'board';
+    this.audio.uiClick();
+    this.hud.setOverlay('board');
+    this.hud.loadBoard();
+  }
+
+  private hideBoard(): void {
+    if (this.state !== 'board') return;
+    this.audio.uiClick();
+    this.state = this.boardReturn;
+    this.hud.setOverlay(this.boardReturn === 'dead' ? 'dead' : 'start');
+  }
+
   private gameOver(): void {
     this.state = 'dead';
     this.firing = false;
@@ -246,6 +278,17 @@ export class Game {
     this.audio.explosion();
     this.hud.finalScore(this.score, this.enemies.wave);
     this.hud.setOverlay('dead');
+    this.submitScoreAsync();
+  }
+
+  /** 死亡后自动把成绩上报排行榜(失败静默,不影响游戏)。 */
+  private submitScoreAsync(): void {
+    if (this.score <= 0) return;
+    submitScore(getPlayerName(), this.score, this.enemies.wave)
+      .then((rank) => {
+        if (rank !== null) this.hud.scoreRank(rank);
+      })
+      .catch(() => undefined);
   }
 
   private resetRun(): void {
@@ -254,6 +297,10 @@ export class Game {
     this.ownedWeapons = new Set([DEFAULT_WEAPON.id]);
     this.equippedId = DEFAULT_WEAPON.id;
     this.upgrades = { damage: 0, health: 0, speed: 0 };
+    this.weaponLevels = {};
+    this.items = { medkit: 0, shield: 0, overload: 0 };
+    this.shieldTime = 0;
+    this.overloadTime = 0;
     this.streak = 0;
     this.comboTimer = 0;
     this.intermissionText = null;
@@ -289,6 +336,8 @@ export class Game {
       owned: this.ownedWeapons,
       equippedId: this.equippedId,
       upgrades,
+      weaponLevels: this.weaponLevels,
+      items: this.items,
     };
   }
 
@@ -315,8 +364,82 @@ export class Game {
     if (!def || !this.ownedWeapons.has(id)) return;
     this.equippedId = id;
     this.weapon.setDefinition(def);
+    this.weapon.setLevel(this.weaponLevels[id] ?? 0);
     if (!silent) this.audio.uiClick();
     this.renderShopUI();
+  }
+
+  private buyWeaponUpgrade(id: string): void {
+    const def = getWeaponDef(id);
+    if (!def || !this.ownedWeapons.has(id)) return;
+    const level = this.weaponLevels[id] ?? 0;
+    if (level >= WEAPON_UPGRADE.maxLevel) return;
+    const cost = WEAPON_UPGRADE.cost(level);
+    if (this.credits < cost) {
+      this.audio.deny();
+      this.hud.shopMessage('积分不足');
+      return;
+    }
+    this.credits -= cost;
+    this.weaponLevels[id] = level + 1;
+    if (id === this.equippedId) this.weapon.setLevel(level + 1);
+    this.audio.upgrade();
+    this.renderShopUI();
+  }
+
+  private buyItem(id: ItemId): void {
+    const def = ITEM_DEFS.find((d) => d.id === id);
+    if (!def) return;
+    if (this.items[id] >= ITEM_MAX_STACK) {
+      this.audio.deny();
+      this.hud.shopMessage('该类道具已达携带上限');
+      return;
+    }
+    if (this.credits < def.cost) {
+      this.audio.deny();
+      this.hud.shopMessage('积分不足');
+      return;
+    }
+    this.credits -= def.cost;
+    this.items[id] += 1;
+    this.audio.purchase();
+    this.renderShopUI();
+  }
+
+  private useItem(id: ItemId): void {
+    if (this.state !== 'playing') return;
+    if (this.items[id] <= 0) {
+      this.audio.deny();
+      return;
+    }
+    if (id === 'medkit') {
+      if (this.player.hp >= this.player.maxHp) {
+        this.audio.deny();
+        this.floatTextAtView('生命已满');
+        return;
+      }
+      this.player.heal(50);
+      this.audio.pickup();
+      this.floatTextAtView('+50 生命', '#6dff5e');
+    } else if (id === 'shield') {
+      this.shieldTime = 6;
+      this.audio.upgrade();
+      this.floatTextAtView('能量护盾 6 秒', '#7df3ff');
+    } else if (id === 'overload') {
+      this.overloadTime = 8;
+      this.audio.upgrade();
+      this.floatTextAtView('伤害翻倍 8 秒', '#ffd166');
+    }
+    this.items[id] -= 1;
+  }
+
+  /** 在视野前方生成飘字,让玩家在屏幕中央附近看到提示。 */
+  private floatTextAtView(text: string, color = '#ffffff'): void {
+    const dir = new THREE.Vector3();
+    this.camera.getWorldDirection(dir);
+    const pos = this.camera.position.clone().addScaledVector(dir, 2.5);
+    pos.y += 0.3;
+    this.floatText.add(pos, text, color, 0.9);
   }
 
   private buyUpgrade(id: UpgradeId): void {
@@ -375,6 +498,10 @@ export class Game {
   private wireEnemyCallbacks(): void {
     this.enemies.onPlayerDamage = (damage) => {
       if (this.state !== 'playing') return;
+      if (this.shieldTime > 0) {
+        this.audio.uiClick();
+        return;
+      }
       this.audio.playerHit();
       this.player.addShake();
       this.hud.damageFlash();
@@ -469,6 +596,10 @@ export class Game {
       if (this.state === 'playing') this.openShop();
       else if (this.state === 'shop') this.closeShop();
     }
+
+    if (e.code === 'Digit1') this.useItem('medkit');
+    else if (e.code === 'Digit2') this.useItem('shield');
+    else if (e.code === 'Digit3') this.useItem('overload');
 
     // 双击方向键触发闪避冲刺
     if (MOVE_KEYS.includes(e.code) && !e.repeat && this.state === 'playing') {
@@ -639,6 +770,9 @@ export class Game {
       }
     }
 
+    this.shieldTime = Math.max(0, this.shieldTime - dt);
+    this.overloadTime = Math.max(0, this.overloadTime - dt);
+
     const p = this.player;
     this.camera.position.set(
       p.position.x,
@@ -683,6 +817,9 @@ export class Game {
       weaponName: this.weapon.def.name,
       reloading: this.weapon.reloading,
       intermission: this.intermissionText,
+      items: this.items,
+      shieldActive: this.shieldTime > 0,
+      overloadActive: this.overloadTime > 0,
     });
 
     const boss = this.enemies.boss;
@@ -705,7 +842,10 @@ export class Game {
     );
     if (!hits) return;
 
-    const damage = this.weapon.def.damage * (1 + this.upgrades.damage * 0.1);
+    const damage =
+      this.weapon.def.damage *
+      (1 + this.upgrades.damage * 0.1) *
+      (this.overloadTime > 0 ? 2 : 1);
 
     for (const hit of hits) {
       if (hit.enemy) {

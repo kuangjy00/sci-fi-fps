@@ -3,7 +3,7 @@ import { Effects } from './Effects';
 import { Enemy } from './Enemy';
 import { AudioSystem } from './Audio';
 import { WEAPON } from './constants';
-import { DEFAULT_WEAPON, WeaponDef } from './Weapons';
+import { DEFAULT_WEAPON, WeaponDef, WEAPON_UPGRADE } from './Weapons';
 
 export interface HitInfo {
   enemy: Enemy | null;
@@ -118,11 +118,35 @@ export class Weapon {
     this.collidables = collidables;
   }
 
+  private baseDef: WeaponDef = DEFAULT_WEAPON;
+  private level = 0;
+
   setDefinition(def: WeaponDef): void {
-    this.def = def;
+    this.baseDef = def;
+    this.level = 0;
     this.cellMat.color.setHex(def.color);
     this.applyModel();
+    this.applyLevel();
     this.reset();
+  }
+
+  /** 切换武器强化等级(保留当前弹药,弹匣变大时不补弹)。 */
+  setLevel(level: number): void {
+    this.level = Math.max(0, Math.min(level, WEAPON_UPGRADE.maxLevel));
+    this.applyLevel();
+    this.ammo = Math.min(this.ammo, this.def.magSize);
+  }
+
+  private applyLevel(): void {
+    const b = this.baseDef;
+    const L = this.level;
+    this.def = {
+      ...b,
+      damage: Math.round(b.damage * (1 + WEAPON_UPGRADE.damagePerLevel * L)),
+      fireInterval: b.fireInterval * (1 - WEAPON_UPGRADE.ratePerLevel * L),
+      magSize: b.magSize + WEAPON_UPGRADE.magPerLevel * L,
+      reloadTime: b.reloadTime * (1 - WEAPON_UPGRADE.reloadPerLevel * L),
+    };
   }
 
   /** 按武器类型调整枪身比例,让不同武器看起来不同。 */

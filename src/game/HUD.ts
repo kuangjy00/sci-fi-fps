@@ -1,10 +1,29 @@
-import { WEAPON_DEFS } from './Weapons';
+import {
+  WEAPON_DEFS,
+  WEAPON_UPGRADE,
+  ITEM_DEFS,
+  ITEM_MAX_STACK,
+  ItemId,
+} from './Weapons';
 import { EnemyKind } from './Enemy';
 import { RadarBlip, DropPos } from './EnemyManager';
 import { RADAR_RANGE } from './constants';
+import {
+  fetchTop,
+  getPlayerName,
+  setPlayerName,
+  sanitizeName,
+  ScoreEntry,
+} from '../leaderboard';
 
-export type OverlayName = 'start' | 'pause' | 'dead' | 'shop' | 'none';
-export type ShopTab = 'weapons' | 'upgrades';
+export type OverlayName =
+  | 'start'
+  | 'pause'
+  | 'dead'
+  | 'shop'
+  | 'board'
+  | 'none';
+export type ShopTab = 'weapons' | 'upgrades' | 'items';
 
 export interface HudData {
   hp: number;
@@ -18,6 +37,9 @@ export interface HudData {
   weaponName: string;
   reloading: boolean;
   intermission: string | null;
+  items: Record<ItemId, number>;
+  shieldActive: boolean;
+  overloadActive: boolean;
 }
 
 export interface ShopUpgradeView {
@@ -34,6 +56,8 @@ export interface ShopData {
   owned: Set<string>;
   equippedId: string;
   upgrades: ShopUpgradeView[];
+  weaponLevels: Record<string, number>;
+  items: Record<ItemId, number>;
 }
 
 export interface HudCallbacks {
@@ -44,8 +68,21 @@ export interface HudCallbacks {
   onBuy: (id: string) => void;
   onEquip: (id: string) => void;
   onUpgrade: (id: string) => void;
+  onWeaponUpgrade: (id: string) => void;
+  onBuyItem: (id: ItemId) => void;
+  onUseItem: (id: ItemId) => void;
   onSensitivity: (displayValue: number) => void;
   onShopTab: () => void;
+  onShowBoard: () => void;
+  onHideBoard: () => void;
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 }
 
 const RADAR_COLORS: Record<EnemyKind, string> = {
@@ -84,13 +121,24 @@ export class Hud {
 
   private radarCtx = (document.getElementById('radar') as HTMLCanvasElement).getContext('2d')!;
 
-  private overlays: Record<'start' | 'pause' | 'dead' | 'shop', HTMLElement> =
-    {
-      start: document.getElementById('overlay-start') as HTMLElement,
-      pause: document.getElementById('overlay-pause') as HTMLElement,
-      dead: document.getElementById('overlay-dead') as HTMLElement,
-      shop: document.getElementById('overlay-shop') as HTMLElement,
-    };
+  private overlays: Record<
+    'start' | 'pause' | 'dead' | 'shop' | 'board',
+    HTMLElement
+  > = {
+    start: document.getElementById('overlay-start') as HTMLElement,
+    pause: document.getElementById('overlay-pause') as HTMLElement,
+    dead: document.getElementById('overlay-dead') as HTMLElement,
+    shop: document.getElementById('overlay-shop') as HTMLElement,
+    board: document.getElementById('overlay-board') as HTMLElement,
+  };
+
+  private boardList = document.getElementById('board-list') as HTMLElement;
+  private itemNameInput = document.getElementById(
+    'player-name'
+  ) as HTMLInputElement;
+  private itemSlots: HTMLElement[] = Array.from(
+    document.querySelectorAll('.item-slot')
+  );
 
   private finalStats = document.getElementById('final-stats') as HTMLElement;
   private lockHintEl = document.getElementById('lock-hint') as HTMLElement;
@@ -147,6 +195,33 @@ export class Hud {
         callbacks.onShopClose();
       }
     );
+    for (const id of ['btn-board', 'btn-board-dead']) {
+      (document.getElementById(id) as HTMLElement).addEventListener('click', (e) => {
+        e.stopPropagation();
+        callbacks.onShowBoard();
+      });
+    }
+    (document.getElementById('btn-board-back') as HTMLElement).addEventListener(
+      'click',
+      (e) => {
+        e.stopPropagation();
+        callbacks.onHideBoard();
+      }
+    );
+
+    // 道具栏点击使用
+    for (const slot of this.itemSlots) {
+      const id = slot.dataset.item as ItemId;
+      slot.addEventListener('click', () => callbacks.onUseItem(id));
+    }
+
+    // 昵称输入
+    this.itemNameInput.value = getPlayerName();
+    this.itemNameInput.addEventListener('change', () => {
+      const name = sanitizeName(this.itemNameInput.value);
+      this.itemNameInput.value = name;
+      setPlayerName(name);
+    });
 
     // 暂停界面点击任意位置继续(滑块区域除外)
     this.overlays.pause.addEventListener('click', (e) => {
@@ -155,6 +230,7 @@ export class Hud {
     });
 
     // 商店页签
+    const tabItems = document.getElementById('tab-items') as HTMLElement;
     this.tabWeapons.addEventListener('click', () => {
       this.shopTab = 'weapons';
       callbacks.onShopTab();
@@ -162,6 +238,11 @@ export class Hud {
     });
     this.tabUpgrades.addEventListener('click', () => {
       this.shopTab = 'upgrades';
+      callbacks.onShopTab();
+      this.renderCurrentTab();
+    });
+    tabItems.addEventListener('click', () => {
+      this.shopTab = 'items';
       callbacks.onShopTab();
       this.renderCurrentTab();
     });
@@ -177,6 +258,10 @@ export class Hud {
       if (btn.dataset.action === 'buy') callbacks.onBuy(id);
       else if (btn.dataset.action === 'equip') callbacks.onEquip(id);
       else if (btn.dataset.action === 'upgrade') callbacks.onUpgrade(id);
+      else if (btn.dataset.action === 'weapon-upgrade')
+        callbacks.onWeaponUpgrade(id);
+      else if (btn.dataset.action === 'buy-item')
+        callbacks.onBuyItem(id as ItemId);
     });
 
     const sensHandler = (slider: HTMLInputElement): void => {
@@ -214,6 +299,16 @@ export class Hud {
     this.enemiesLeftEl.textContent = String(d.enemiesLeft);
 
     this.intermissionEl.textContent = d.intermission ?? '';
+
+    for (const slot of this.itemSlots) {
+      const id = slot.dataset.item as ItemId;
+      const count = d.items[id] ?? 0;
+      const countEl = slot.querySelector('.item-count') as HTMLElement;
+      countEl.textContent = String(count);
+      slot.classList.toggle('empty', count <= 0);
+      if (id === 'shield') slot.classList.toggle('active', d.shieldActive);
+      if (id === 'overload') slot.classList.toggle('active', d.overloadActive);
+    }
   }
 
   waveBanner(text: string): void {
@@ -333,6 +428,37 @@ export class Hud {
       `最终得分 <b>${score}</b><br>坚持到第 <b>${wave}</b> 波`;
   }
 
+  scoreRank(rank: number): void {
+    this.finalStats.innerHTML += `<br>成绩已上传 · 排名 <b>#${rank}</b>`;
+  }
+
+  loadBoard(): void {
+    this.boardList.innerHTML = '<div class="board-tip">读取中…</div>';
+    fetchTop().then((entries: ScoreEntry[] | null) => {
+      if (entries === null) {
+        this.boardList.innerHTML =
+          '<div class="board-tip">排行榜暂时无法访问,稍后再试</div>';
+        return;
+      }
+      if (entries.length === 0) {
+        this.boardList.innerHTML =
+          '<div class="board-tip">暂无记录,快来抢下首榜!</div>';
+        return;
+      }
+      const me = getPlayerName();
+      this.boardList.innerHTML = entries
+        .map(
+          (e, i) => `<div class="board-row${e.name === me ? ' me' : ''}">
+            <span class="board-rank r${Math.min(i + 1, 4)}">${i + 1}</span>
+            <span class="board-name">${escapeHtml(e.name)}</span>
+            <span class="board-wave">第${e.wave}波</span>
+            <span class="board-score">${e.score}</span>
+          </div>`
+        )
+        .join('');
+    });
+  }
+
   lockHint(text: string | null): void {
     window.clearTimeout(this.hintTimeout);
     if (text === null) {
@@ -355,8 +481,10 @@ export class Hud {
     const data = this.shopData;
     if (!data) return;
 
+    const tabItems = document.getElementById('tab-items') as HTMLElement;
     this.tabWeapons.classList.toggle('active', this.shopTab === 'weapons');
     this.tabUpgrades.classList.toggle('active', this.shopTab === 'upgrades');
+    tabItems.classList.toggle('active', this.shopTab === 'items');
     this.shopCredits.textContent = String(data.credits);
 
     if (this.shopTab === 'weapons') {
@@ -365,6 +493,9 @@ export class Hud {
         const isEquipped = def.id === data.equippedId;
         const affordable = data.credits >= def.cost;
         const colorHex = `#${def.color.toString(16).padStart(6, '0')}`;
+        const level = data.weaponLevels[def.id] ?? 0;
+        const maxed = level >= WEAPON_UPGRADE.maxLevel;
+        const upgradeCost = WEAPON_UPGRADE.cost(level);
 
         let action: string;
         if (isEquipped) {
@@ -377,8 +508,18 @@ export class Hud {
           }>购买 · ${def.cost}</button>`;
         }
 
+        const upgrade = isOwned
+          ? maxed
+            ? '<button disabled>强化已满级</button>'
+            : `<button data-action="weapon-upgrade" data-id="${def.id}"${
+                data.credits >= upgradeCost ? '' : ' disabled'
+              }>强化 Lv.${level + 1} · ${upgradeCost}</button>`
+          : '';
+
         return `<div class="shop-card${isEquipped ? ' equipped' : ''}">
-          <h3 style="color:${colorHex}">${def.name}</h3>
+          <h3 style="color:${colorHex}">${def.name}${
+            isOwned ? ` <span class="wlevel">Lv.${level}</span>` : ''
+          }</h3>
           <p class="shop-desc">${def.desc}</p>
           <ul class="shop-stats">
             <li>伤害 <b>${def.damage}${def.pellets > 1 ? ' ×' + def.pellets : ''}</b></li>
@@ -388,6 +529,25 @@ export class Hud {
           </ul>
           ${isOwned ? '' : `<div class="shop-price">价格 ${def.cost}</div>`}
           ${action}
+          ${upgrade}
+        </div>`;
+      }).join('');
+    } else if (this.shopTab === 'items') {
+      this.shopGrid.innerHTML = ITEM_DEFS.map((def) => {
+        const count = data.items[def.id] ?? 0;
+        const full = count >= ITEM_MAX_STACK;
+        const affordable = data.credits >= def.cost;
+        return `<div class="shop-card">
+          <h3>${def.icon} ${def.name}</h3>
+          <p class="shop-desc">${def.desc}</p>
+          <ul class="shop-stats">
+            <li>快捷键 <b>${def.hotkey}</b></li>
+            <li>携带 <b>${count}/${ITEM_MAX_STACK}</b></li>
+          </ul>
+          <div class="shop-price">价格 ${def.cost}</div>
+          <button data-action="buy-item" data-id="${def.id}"${
+            full || !affordable ? ' disabled' : ''
+          }>${full ? '已达上限' : '购买'}</button>
         </div>`;
       }).join('');
     } else {

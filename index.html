@@ -124,6 +124,36 @@
     #tc-shop { right: 44px; bottom: 236px; width: 50px; height: 50px; font-size: 12px; }
     #tc-pause { right: 12px; top: 10px; width: 40px; height: 40px; font-size: 13px; }
 
+    /* ---------- 道具栏 ---------- */
+    #item-bar { position: absolute; bottom: 52px; left: 50%; transform: translateX(-50%); display: flex; gap: 10px; }
+    .item-slot { position: relative; width: 46px; height: 46px; background: rgba(8, 16, 26, .72); border: 1px solid rgba(64, 190, 230, .35); border-radius: 8px; display: flex; align-items: center; justify-content: center; pointer-events: auto; cursor: pointer; }
+    .item-slot .item-icon { font-size: 18px; line-height: 1; }
+    .item-slot .item-count { position: absolute; right: 4px; bottom: 1px; font-size: 11px; color: #ffd166; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .item-slot .item-key { position: absolute; left: 4px; top: 1px; font-size: 10px; color: #7d97a5; }
+    .item-slot.empty { opacity: .45; }
+    .item-slot.active { border-color: #6ff7d2; box-shadow: 0 0 10px rgba(111, 247, 210, .55); }
+
+    /* ---------- 排行榜 ---------- */
+    .board-panel { max-width: 520px; width: 92vw; }
+    #board-list { max-height: 46vh; overflow-y: auto; margin-bottom: 18px; display: flex; flex-direction: column; gap: 4px; }
+    .board-tip { color: #7d97a5; padding: 24px 0; letter-spacing: 2px; }
+    .board-row { display: flex; align-items: center; gap: 10px; background: rgba(14, 24, 38, .9); border: 1px solid rgba(64, 190, 230, .2); border-radius: 6px; padding: 7px 12px; font-size: 14px; }
+    .board-row.me { border-color: rgba(111, 247, 210, .8); box-shadow: 0 0 10px rgba(60, 220, 180, .25); }
+    .board-rank { width: 28px; text-align: center; color: #7d97a5; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .board-rank.r1 { color: #ffd166; }
+    .board-rank.r2 { color: #cfe7ef; }
+    .board-rank.r3 { color: #ff8c42; }
+    .board-name { flex: 1; text-align: left; color: #cfe7ef; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .board-wave { font-size: 12px; color: #7d97a5; }
+    .board-score { color: #6ff7d2; font-weight: 700; font-variant-numeric: tabular-nums; min-width: 64px; text-align: right; }
+
+    /* ---------- 昵称与按钮行 ---------- */
+    .btn-row { display: flex; gap: 14px; justify-content: center; }
+    .overlay button.btn-secondary { background: rgba(14, 24, 38, .9); color: #9fc3d5; border: 1px solid rgba(64, 190, 230, .45); box-shadow: none; }
+    #player-name { width: 180px; background: rgba(14, 24, 38, .9); border: 1px solid rgba(64, 190, 230, .45); border-radius: 6px; color: #cfe7ef; font-size: 14px; padding: 6px 10px; outline: none; font-family: inherit; }
+    #player-name:focus { border-color: #6ff7d2; }
+    .wlevel { font-size: 13px; color: #ffd166; }
+
     /* ---------- 触屏设备布局 ---------- */
     .controls-touch { display: none; }
     body.touch .controls-desktop { display: none; }
@@ -144,6 +174,9 @@
     body.touch #wave-banner { top: 30%; font-size: 26px; letter-spacing: 4px; }
     body.touch #intermission { top: 40%; font-size: 14px; letter-spacing: 2px; }
     body.touch #shop-hint { display: none; }
+    body.touch #item-bar { top: 120px; bottom: auto; }
+    body.touch .item-slot { width: 40px; height: 40px; }
+    body.touch .item-key { display: none; }
     body.touch .panel { padding: 24px 18px; max-width: 94vw; }
     body.touch .panel h1 { font-size: 26px; letter-spacing: 5px; }
     body.touch .controls { font-size: 12px; gap: 6px 16px; }
@@ -184,6 +217,17 @@
       </div>
     </div>
     <div id="shop-hint">按 B 打开武器商店</div>
+    <div id="item-bar">
+      <div class="item-slot" data-item="medkit" title="纳米医疗包:回复50生命">
+        <span class="item-key">1</span><span class="item-icon">✚</span><span class="item-count">0</span>
+      </div>
+      <div class="item-slot" data-item="shield" title="能量护盾:6秒无敌">
+        <span class="item-key">2</span><span class="item-icon">🛡</span><span class="item-count">0</span>
+      </div>
+      <div class="item-slot" data-item="overload" title="超载核心:8秒伤害翻倍">
+        <span class="item-key">3</span><span class="item-icon">⚡</span><span class="item-count">0</span>
+      </div>
+    </div>
     <div id="damage-flash"></div>
   </div>
 
@@ -200,6 +244,7 @@
         <li><b>R</b>换弹</li>
         <li><b>双击WASD</b>闪避冲刺</li>
         <li><b>B</b>武器商店</li>
+        <li><b>1/2/3</b>使用道具</li>
         <li><b>Esc</b>暂停</li>
       </ul>
       <ul class="controls controls-touch">
@@ -209,14 +254,22 @@
         <li><b>射击</b>键按住开火</li>
         <li><b>跳/换弹/冲刺</b>按钮</li>
         <li><b>商店</b>按钮 = 武器商店</li>
+        <li><b>顶部道具图标</b>点按使用</li>
         <li><b>‖</b>按钮 = 暂停</li>
       </ul>
       <div class="sens-row">
-        <label for="sens-start">鼠标灵敏度</label>
+        <label for="sens-start">视角灵敏度</label>
         <input type="range" id="sens-start" min="5" max="40" step="1" value="22" />
         <span id="sens-start-val">22</span>
       </div>
-      <button id="btn-start">开始游戏</button>
+      <div class="sens-row">
+        <label for="player-name">昵称</label>
+        <input type="text" id="player-name" maxlength="16" spellcheck="false" />
+      </div>
+      <div class="btn-row">
+        <button id="btn-start">开始游戏</button>
+        <button id="btn-board" class="btn-secondary">排行榜</button>
+      </div>
     </div>
   </div>
 
@@ -237,7 +290,19 @@
     <div class="panel">
       <h1 class="dead-title">任务失败</h1>
       <p id="final-stats"></p>
-      <button id="btn-restart">重新开始</button>
+      <div class="btn-row">
+        <button id="btn-restart">重新开始</button>
+        <button id="btn-board-dead" class="btn-secondary">排行榜</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="overlay-board" class="overlay hidden">
+    <div class="panel board-panel">
+      <h1>排行榜</h1>
+      <p class="sub">全服得分 TOP 50</p>
+      <div id="board-list"></div>
+      <button id="btn-board-back">返回</button>
     </div>
   </div>
 
@@ -248,6 +313,7 @@
       <div class="shop-tabs">
         <button class="tab-btn active" id="tab-weapons">武器</button>
         <button class="tab-btn" id="tab-upgrades">强化</button>
+        <button class="tab-btn" id="tab-items">道具</button>
       </div>
       <div id="shop-grid"></div>
       <p id="shop-message"></p>
