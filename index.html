@@ -188,6 +188,15 @@
     /* ---------- 波次修饰符 ---------- */
     #mod-pill { position: absolute; top: 54px; left: 50%; transform: translateX(-50%); background: rgba(40, 16, 10, .8); border: 1px solid rgba(255, 120, 80, .55); color: #ffb59d; padding: 4px 14px; border-radius: 4px; font-size: 12px; letter-spacing: 1px; white-space: nowrap; }
 
+    /* ---------- M3:任务事件指示条 ---------- */
+    #mission-hud { position: absolute; top: 140px; left: 50%; transform: translateX(-50%); background: rgba(8, 16, 26, .78); border: 1px solid rgba(64, 190, 230, .4); border-radius: 6px; padding: 6px 14px; min-width: 230px; }
+    #mission-row { display: flex; align-items: center; gap: 8px; }
+    #mission-arrow { display: inline-block; font-size: 13px; line-height: 1; color: #ffd166; }
+    #mission-name { font-size: 13px; font-weight: 700; letter-spacing: 2px; color: #ffd166; white-space: nowrap; }
+    #mission-sub { margin-left: auto; font-size: 11px; color: #9fc3d5; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    #mission-track { margin-top: 5px; height: 4px; background: rgba(64, 190, 230, .15); border-radius: 2px; overflow: hidden; }
+    #mission-fill { height: 100%; width: 100%; background: #ffd166; transition: width .12s linear; }
+
     /* ---------- 开发者面板 ---------- */
     #overlay-debug { cursor: default; }
     .debug-panel { max-width: 560px; width: 92vw; }
@@ -231,8 +240,11 @@
     body.touch .shop-panel { padding: 18px 12px; }
     body.touch .shop-card { width: min(100%, 300px); }
     body.touch #mod-pill { top: 44px; font-size: 10px; }
+    body.touch #mission-hud { top: 100px; min-width: 180px; padding: 4px 10px; }
+    body.touch #mission-name { font-size: 11px; letter-spacing: 1px; }
+    body.touch #mission-sub { font-size: 10px; }
   </style>
-  <script type="module" crossorigin src="./assets/index-qXKOhkGy.js"></script>
+  <script type="module" crossorigin src="./assets/index-C1RsEG7s.js"></script>
 </head>
 <body>
   <div id="app"></div>
@@ -262,6 +274,14 @@
     <div id="dash-meter">
       <span id="dash-label">冲刺</span>
       <div id="dash-track"><div id="dash-fill"></div></div>
+    </div>
+    <div id="mission-hud" class="hidden">
+      <div id="mission-row">
+        <span id="mission-arrow">➤</span>
+        <span id="mission-name"></span>
+        <span id="mission-sub"></span>
+      </div>
+      <div id="mission-track"><div id="mission-fill"></div></div>
     </div>
     <div id="wave-banner"></div>
     <div id="intermission"></div>
