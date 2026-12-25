@@ -4,6 +4,7 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { buildArena, Arena, ARENA_LAYOUT_NAMES } from './Arena';
+import { HazardSystem } from './Hazards';
 import { Player } from './Player';
 import { Weapon } from './Weapon';
 import { EnemyManager } from './EnemyManager';
@@ -58,8 +59,13 @@ export class Game {
   private hud: Hud;
   private audio = new AudioSystem();
   private arena: Arena;
+  private hazards: HazardSystem;
   private effects: Effects;
   private floatText: FloatText;
+  /** M2:环境机制预警飘字节流(避免刷屏)。 */
+  private hazardWarnTime = 0;
+  /** M2:危险区持续伤害的音画节流。 */
+  private hazardTickTime = 0;
   private player = new Player();
   private weapon: Weapon;
   private enemies: EnemyManager;
@@ -141,6 +147,38 @@ export class Game {
     this.effects = new Effects(this.scene);
     // M1:手机粒子减半,桌面保持完整特效
     if (this.isTouch) this.effects.particleMul = 0.5;
+
+    // M2:环境机制系统(伤害复用玩家受击结算,保留无敌/护盾逻辑)
+    this.hazards = new HazardSystem(this.scene, this.audio, {
+      onTickDamage: (amount) => this.hazardDamage(amount, true),
+      onBurst: (amount, x, z, radius) => {
+        const d = Math.hypot(
+          this.player.position.x - x,
+          this.player.position.z - z
+        );
+        if (d < radius) this.hazardDamage(amount, false);
+      },
+      setSlow: (mul) => {
+        this.player.hazardSlow = mul;
+      },
+      onLaunch: (dirX, dirZ) => {
+        this.player.launch(dirX, dirZ);
+        this.audio.dash();
+        this.floatTextAtView('被气流弹飞!', '#7fd4ff');
+      },
+      onWarning: (text) => this.hazardWarning(text),
+      onBurstFeedback: () => {
+        this.player.addShake();
+      },
+      onTickFeedback: () => {
+        // 节流:每 1 秒最多一次受击音画,避免持续掉血刷屏
+        if (this.hazardTickTime > 0) return;
+        this.hazardTickTime = 1;
+        this.audio.playerHit();
+        this.hud.damageFlash();
+        this.floatTextAtView('环境危险!', '#ff8d7a');
+      },
+    });
 
     // M1:桌面专属 Bloom 后处理;手机直接走 renderer 低配路径
     if (!this.isTouch) {
@@ -341,6 +379,10 @@ export class Game {
       this.lastLayout = idx;
       this.arena.setLayout(idx);
     }
+
+    // M2:环境机制随地图重建并激活
+    this.hazards.setLayout(ARENA_LAYOUT_NAMES.indexOf(this.arena.layoutName));
+    this.hazards.setActive(true);
 
     this.state = 'playing';
     this.hud.setOverlay('none');
@@ -633,6 +675,8 @@ export class Game {
     this.enemies.reset();
     this.effects.reset();
     this.floatText.reset();
+    this.hazards.reset();
+    this.player.hazardSlow = 1;
     this.hud.setCombo(null, 1);
     this.hud.setBoss(null, 1);
   }
@@ -761,6 +805,30 @@ export class Game {
       this.floatTextAtView('伤害翻倍 8 秒', '#ffd166');
     }
     this.items[id] -= 1;
+  }
+
+  /** M2:环境机制伤害 — 复用玩家受击结算(无敌帧/护盾/死亡统一处理)。
+   * tick=true 为危险区持续伤害(音画已由 onTickFeedback 节流)。 */
+  private hazardDamage(amount: number, tick: boolean): void {
+    if (this.state !== 'playing') return;
+    if (this.godMode) return;
+    if (this.player.isInvulnerable) return;
+    if (this.shieldTime > 0) return;
+    if (!tick) {
+      this.audio.playerHit();
+      this.player.addShake();
+      this.hud.damageFlash();
+    }
+    if (this.player.takeDamage(amount)) {
+      this.gameOver();
+    }
+  }
+
+  /** M2:机制预警飘字(1.2 秒节流,避免多机制同时预警刷屏)。 */
+  private hazardWarning(text: string): void {
+    if (this.hazardWarnTime > 0) return;
+    this.hazardWarnTime = 1.2;
+    this.floatTextAtView(`⚠ ${text}`, '#ffc857');
   }
 
   /** 在视野前方生成飘字,让玩家在屏幕中央附近看到提示。 */
@@ -1273,6 +1341,10 @@ export class Game {
 
     this.weapon.update(dt, result.moving, p.bobPhase);
     this.enemies.update(dt, p.position, this.arena);
+    // M2:环境机制推进(玩家脚底位置)
+    this.hazardWarnTime = Math.max(0, this.hazardWarnTime - dt);
+    this.hazardTickTime = Math.max(0, this.hazardTickTime - dt);
+    this.hazards.tick(dt, p.position);
     this.effects.update(dt);
     this.floatText.update(dt);
 

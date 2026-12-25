@@ -7,6 +7,11 @@ if (!container) {
 
 const game = new Game(container);
 
+// 仅开发环境暴露实例,便于自动化冒烟测试;生产构建不含此钩子
+if (import.meta.env.DEV) {
+  (window as unknown as Record<string, unknown>).__sfsf = game;
+}
+
 window.addEventListener('beforeunload', () => {
   game.dispose();
 });

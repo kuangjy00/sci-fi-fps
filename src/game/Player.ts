@@ -16,7 +16,12 @@ export class Player {
   speedMul = 1;
   /** A1 抽卡 buff:移速/冲刺冷却倍率,由 Game 设置。 */
   buffSpeedMul = 1;
+  /** M2:环境减速倍率(HazardSystem 设置,<1=减速)。 */
+  hazardSlow = 1;
   dashCdMul = 1;
+  /** M2:弹射气流水平冲量(由 Game 注入,随时间衰减)。 */
+  launchVX = 0;
+  launchVZ = 0;
 
   bobPhase = 0;
   bobOffset = 0;
@@ -64,6 +69,9 @@ export class Player {
     this.maxHp = PLAYER.maxHp;
     this.speedMul = 1;
     this.buffSpeedMul = 1;
+    this.hazardSlow = 1;
+    this.launchVX = 0;
+    this.launchVZ = 0;
     this.dashCdMul = 1;
     this.dashTime = 0;
     this.dashCooldown = 0;
@@ -107,6 +115,12 @@ export class Player {
     return this.hp <= 0;
   }
 
+  /** M2:弹射气流冲量 — 沿指定方向获得一段水平推力。 */
+  launch(dirX: number, dirZ: number, speed = 13): void {
+    this.launchVX = dirX * speed;
+    this.launchVZ = dirZ * speed;
+  }
+
   look(dx: number, dy: number, sensitivity: number, maxPitch: number): void {
     this.yaw -= dx * sensitivity;
     this.pitch -= dy * sensitivity;
@@ -146,6 +160,17 @@ export class Player {
     // 水平运动(脚底高于障碍顶部时可越过)
     const footY = this.position.y - PLAYER.eyeHeight;
 
+    // M2:弹射冲量 decay(与移动输入无关,始终生效)
+    const hasLaunch =
+      Math.abs(this.launchVX) > 0.01 || Math.abs(this.launchVZ) > 0.01;
+    const launchStepX = this.launchVX * dt;
+    const launchStepZ = this.launchVZ * dt;
+    if (hasLaunch) {
+      const decay = Math.max(0, 1 - dt * 3.2);
+      this.launchVX *= decay;
+      this.launchVZ *= decay;
+    }
+
     // 冲刺闪避优先于常规移动
     this.dashCooldown = Math.max(0, this.dashCooldown - dt);
     this.dashIFrames = Math.max(0, this.dashIFrames - dt);
@@ -155,8 +180,8 @@ export class Player {
       const res = moveWithCollision(
         this.position.x,
         this.position.z,
-        this.dashDirX * step,
-        this.dashDirZ * step,
+        this.dashDirX * step + launchStepX,
+        this.dashDirZ * step + launchStepZ,
         PLAYER.radius,
         obstacles,
         ARENA_HALF,
@@ -173,23 +198,26 @@ export class Player {
     let wz = -cos * forwardInput - sin * strafeInput;
     const len = Math.hypot(wx, wz);
 
-    if (len < 0.001) {
+    if (len < 0.001 && !hasLaunch) {
       this.bobOffset *= Math.max(0, 1 - dt * 8);
       this.bobPhase = 0;
       return { moving: false, landed };
     }
 
-    wx /= len;
-    wz /= len;
+    if (len >= 0.001) {
+      wx /= len;
+      wz /= len;
+    }
     const speed =
       (sprint ? PLAYER.sprintSpeed : PLAYER.walkSpeed) *
       this.speedMul *
-      this.buffSpeedMul;
+      this.buffSpeedMul *
+      this.hazardSlow;
     const res = moveWithCollision(
       this.position.x,
       this.position.z,
-      wx * speed * dt,
-      wz * speed * dt,
+      wx * speed * dt + launchStepX,
+      wz * speed * dt + launchStepZ,
       PLAYER.radius,
       obstacles,
       ARENA_HALF,
