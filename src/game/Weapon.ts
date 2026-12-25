@@ -22,6 +22,9 @@ export class Weapon {
   recoilYaw = 0;
   /** 无限弹药(护盾期间),由 Game 每帧设置。 */
   infiniteAmmo = false;
+  /** A1 抽卡 buff:射速/换弹倍率,由 Game 设置。 */
+  fireRateMul = 1;
+  reloadMul = 1;
 
   private reloadTimer = 0;
   private cooldown = 0;
@@ -283,7 +286,7 @@ export class Weapon {
   startReload(): void {
     if (this.reloading || this.ammo >= this.def.magSize) return;
     this.reloading = true;
-    this.reloadTimer = this.def.reloadTime;
+    this.reloadTimer = this.def.reloadTime * this.reloadMul;
     this.audio.reload();
   }
 
@@ -303,7 +306,7 @@ export class Weapon {
       this.ammo--;
     }
     this.bloom = Math.min(0.06, this.bloom + (this.def.bloom ?? 0));
-    this.cooldown = this.def.fireInterval;
+    this.cooldown = this.def.fireInterval * this.fireRateMul;
     this.recoilPitch = Math.min(
       this.recoilPitch + this.def.recoil,
       this.def.recoil * 4.5
@@ -432,6 +435,8 @@ export class Weapon {
     this.cooldown = 0;
     this.bloom = 0;
     this.infiniteAmmo = false;
+    this.fireRateMul = 1;
+    this.reloadMul = 1;
     this.kick = 0;
     this.recoilPitch = 0;
     this.recoilYaw = 0;

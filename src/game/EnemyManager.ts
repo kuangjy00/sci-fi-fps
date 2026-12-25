@@ -4,6 +4,7 @@ import { Effects } from './Effects';
 import { Arena } from './Arena';
 import { ARENA_HALF, WALL_HEIGHT } from './constants';
 import { pointInsideObstacle } from './collision';
+import { WaveModifier, pickWaveModifier } from './Buffs';
 
 interface Projectile {
   mesh: THREE.Mesh;
@@ -56,6 +57,18 @@ export class EnemyManager {
     pos: THREE.Vector3
   ) => void = () => {};
   onExplosion: (strength: number) => void = () => {};
+  onWaveModifier: (mod: WaveModifier | null) => void = () => {};
+
+  /** A2:当前波次修饰符。 */
+  private mod: WaveModifier | null = null;
+  private lastModId = '';
+  /** A1:抽卡 buff 带来的掉落/拾取倍率,由 Game 设置。 */
+  dropBonusMul = 1;
+  pickupMul = 1;
+
+  get rewardMul(): number {
+    return this.mod?.rewardMul ?? 1;
+  }
 
   private scene: THREE.Scene;
   private effects: Effects;
@@ -147,9 +160,14 @@ export class EnemyManager {
     this.wave = 0;
     this.spawnQueue = [];
     this.spawnTimer = 0;
+    this.mod = null;
+    this.lastModId = '';
+    this.dropBonusMul = 1;
+    this.pickupMul = 1;
     this.phase = 'intermission';
     this.intermissionTimer = FIRST_INTERMISSION;
     this.onIntermission(Math.ceil(this.intermissionTimer));
+    this.onWaveModifier(null);
   }
 
   update(dt: number, playerPos: THREE.Vector3, arena: Arena): void {
@@ -235,11 +253,14 @@ export class EnemyManager {
 
   private startWave(n: number): void {
     this.wave = n;
+    this.mod = pickWaveModifier(n, this.lastModId);
+    this.lastModId = this.mod?.id ?? '';
     this.spawnQueue = this.buildWaveQueue(n);
     this.spawnTimer = 0;
     this.phase = 'spawning';
     this.onIntermission(0);
     this.onWaveStart(n);
+    this.onWaveModifier(this.mod);
   }
 
   private buildWaveQueue(n: number): EnemyKind[] {
@@ -252,12 +273,19 @@ export class EnemyManager {
         q.push(i % 2 === 0 ? 'scout' : 'grunt');
       }
     } else {
-      for (let i = 0; i < 3 + n; i++) q.push('grunt');
-      if (n >= 2) for (let i = 0; i < Math.floor(n / 2); i++) q.push('scout');
+      const cm = this.mod?.countMul ?? 1;
+      for (let i = 0; i < Math.round((3 + n) * cm); i++) q.push('grunt');
+      if (n >= 2)
+        for (let i = 0; i < Math.round(Math.floor(n / 2) * cm); i++)
+          q.push('scout');
       if (n >= 3)
-        for (let i = 0; i < Math.floor((n - 1) / 3); i++) q.push('tank');
+        for (let i = 0; i < Math.round(Math.floor((n - 1) / 3) * cm); i++)
+          q.push('tank');
       if (n >= 4)
-        for (let i = 0; i < Math.floor(n / 4); i++) q.push('kamikaze');
+        for (let i = 0; i < Math.round(Math.floor(n / 4) * cm); i++)
+          q.push('kamikaze');
+      for (let i = 0; i < (this.mod?.extraKamikaze ?? 0); i++)
+        q.push('kamikaze');
     }
 
     // 打乱出场顺序
@@ -269,6 +297,17 @@ export class EnemyManager {
   }
 
   private buildStats(kind: EnemyKind, wave: number): EnemyStats {
+    const s = this.buildBaseStats(kind, wave);
+    const m = this.mod;
+    if (m) {
+      s.hp = Math.round(s.hp * m.hpMul);
+      s.speed *= m.speedMul;
+      s.damage = Math.round(s.damage * m.damageMul);
+    }
+    return s;
+  }
+
+  private buildBaseStats(kind: EnemyKind, wave: number): EnemyStats {
     switch (kind) {
       case 'scout':
         return {
@@ -430,11 +469,12 @@ export class EnemyManager {
       this.spawnDrop('credit', 300, pos);
       return;
     }
+    const dm = (this.mod?.dropMul ?? 1) * this.dropBonusMul;
     const roll = Math.random();
-    if (roll < 0.13) {
+    if (roll < 0.13 * dm) {
       this.spawnDrop('health', 25, pos);
-    } else if (roll < 0.27) {
-      this.spawnDrop('credit', 60 + this.wave * 6, pos);
+    } else if (roll < 0.27 * dm) {
+      this.spawnDrop('credit', Math.round((60 + this.wave * 6) * dm), pos);
     }
   }
 
@@ -469,7 +509,7 @@ export class EnemyManager {
         d.mesh.position.z - playerPos.z
       );
 
-      if (dist < PICKUP_RADIUS) {
+      if (dist < PICKUP_RADIUS * this.pickupMul) {
         this.onPickup(d.kind, d.value, d.mesh.position.clone());
         this.scene.remove(d.mesh);
         this.drops.splice(i, 1);

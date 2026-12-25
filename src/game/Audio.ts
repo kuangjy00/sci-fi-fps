@@ -22,6 +22,14 @@ export class AudioSystem {
   private master: GainNode | null = null;
   private noiseBuf: AudioBuffer | null = null;
 
+  private musicGain: GainNode | null = null;
+  private schedTimer: number | null = null;
+  private nextStepTime = 0;
+  private step = 0;
+  private musicIntensity = 0;
+  private musicEnabled = true;
+  private droneOscs: OscillatorNode[] = [];
+
   /** 必须在用户手势中调用(点击开始/继续按钮)。 */
   unlock(): void {
     if (!this.ctx) {
@@ -44,9 +52,23 @@ export class AudioSystem {
     if (this.ctx.state === 'suspended') {
       void this.ctx.resume();
     }
+    this.startMusic();
   }
 
   dispose(): void {
+    if (this.schedTimer !== null) {
+      window.clearInterval(this.schedTimer);
+      this.schedTimer = null;
+    }
+    for (const o of this.droneOscs) {
+      try {
+        o.stop();
+      } catch {
+        // 已停止
+      }
+    }
+    this.droneOscs = [];
+    this.musicGain = null;
     if (this.ctx) {
       void this.ctx.close();
     }
@@ -168,6 +190,148 @@ export class AudioSystem {
     this.tone({ type: 'square', from: 659, to: 659, dur: 0.07, vol: 0.15 });
     this.tone({ type: 'square', from: 880, to: 880, dur: 0.07, vol: 0.15, delay: 0.08 });
     this.tone({ type: 'square', from: 1047, to: 1047, dur: 0.14, vol: 0.15, delay: 0.16 });
+  }
+
+  // ---------------- 自适应音乐(A4) ----------------
+
+  get musicOn(): boolean {
+    return this.musicEnabled;
+  }
+
+  setMusicEnabled(on: boolean): void {
+    this.musicEnabled = on;
+    if (this.ctx && this.musicGain) {
+      this.musicGain.gain.setTargetAtTime(on ? 0.5 : 0, this.ctx.currentTime, 0.05);
+    }
+  }
+
+  /** 0-3 档强度:波次/连杀/BOSS 越高,叠加的乐器层越多。 */
+  updateMusic(intensity: number): void {
+    this.musicIntensity = Math.max(0, Math.min(3, Math.round(intensity)));
+  }
+
+  private startMusic(): void {
+    if (!this.ctx || !this.master || this.schedTimer !== null) return;
+    const ctx = this.ctx;
+    this.musicGain = ctx.createGain();
+    this.musicGain.gain.value = this.musicEnabled ? 0.5 : 0;
+    this.musicGain.connect(this.master);
+
+    const padFilter = ctx.createBiquadFilter();
+    padFilter.type = 'lowpass';
+    padFilter.frequency.value = 300;
+    const padGain = ctx.createGain();
+    padGain.gain.value = 0.05;
+    padFilter.connect(padGain);
+    padGain.connect(this.musicGain);
+    for (const [freq, det] of [
+      [55, 0],
+      [55, 6],
+      [110, -6],
+    ] as const) {
+      const osc = ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.value = freq;
+      osc.detune.value = det;
+      osc.connect(padFilter);
+      osc.start();
+      this.droneOscs.push(osc);
+    }
+
+    this.nextStepTime = ctx.currentTime + 0.1;
+    this.step = 0;
+    this.schedTimer = window.setInterval(() => this.scheduleSteps(), 90);
+  }
+
+  private scheduleSteps(): void {
+    if (!this.ctx) return;
+    const stepDur = 60 / 132 / 4;
+    while (this.nextStepTime < this.ctx.currentTime + 0.25) {
+      this.scheduleStep(this.step, this.nextStepTime);
+      this.step = (this.step + 1) % 64;
+      this.nextStepTime += stepDur;
+    }
+  }
+
+  private scheduleStep(step: number, t: number): void {
+    const i = this.musicIntensity;
+    const bar = Math.floor(step / 16) % 4;
+    const root = [110, 87.31, 98, 130.81][bar]; // A2 F2 G2 C3
+    if (step % 4 === 0) {
+      this.musicTone('sawtooth', root, root, 0.22, 0.09, t, 480);
+    }
+    if (i >= 3 && step % 4 === 0) {
+      this.musicTone('sine', 150, 45, 0.12, 0.28, t);
+    }
+    if (i >= 3 && step % 8 === 4) {
+      this.musicNoise(0.12, 0.1, 'highpass', 1800, 900, t);
+    }
+    if (i >= 2 && step % 2 === 1) {
+      this.musicNoise(0.04, 0.045, 'highpass', 6000, 8000, t);
+    }
+    if (i >= 2 && step % 2 === 0) {
+      const scale = [1, 1.2, 1.333, 1.5, 1.8];
+      const n = scale[(step * 3) % 5];
+      this.musicTone('square', root * 2 * n, root * 2 * n, 0.09, 0.04, t, 2400);
+    }
+  }
+
+  private musicTone(
+    type: OscillatorType,
+    from: number,
+    to: number,
+    dur: number,
+    vol: number,
+    at: number,
+    lp?: number
+  ): void {
+    if (!this.ctx || !this.musicGain) return;
+    const osc = this.ctx.createOscillator();
+    osc.type = type;
+    osc.frequency.setValueAtTime(Math.max(from, 1), at);
+    if (to !== from) {
+      osc.frequency.exponentialRampToValueAtTime(Math.max(to, 1), at + dur);
+    }
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(vol, at);
+    g.gain.exponentialRampToValueAtTime(0.0001, at + dur);
+    osc.connect(g);
+    let out: AudioNode = g;
+    if (lp) {
+      const f = this.ctx.createBiquadFilter();
+      f.type = 'lowpass';
+      f.frequency.value = lp;
+      g.connect(f);
+      out = f;
+    }
+    out.connect(this.musicGain);
+    osc.start(at);
+    osc.stop(at + dur + 0.02);
+  }
+
+  private musicNoise(
+    dur: number,
+    vol: number,
+    filter: BiquadFilterType,
+    from: number,
+    to: number,
+    at: number
+  ): void {
+    if (!this.ctx || !this.musicGain || !this.noiseBuf) return;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuf;
+    const f = this.ctx.createBiquadFilter();
+    f.type = filter;
+    f.frequency.setValueAtTime(Math.max(from, 20), at);
+    f.frequency.exponentialRampToValueAtTime(Math.max(to, 20), at + dur);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(vol, at);
+    g.gain.exponentialRampToValueAtTime(0.0001, at + dur);
+    src.connect(f);
+    f.connect(g);
+    g.connect(this.musicGain);
+    src.start(at);
+    src.stop(at + dur + 0.02);
   }
 
   private tone(o: ToneOpts): void {

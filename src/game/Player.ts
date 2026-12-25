@@ -14,6 +14,9 @@ export class Player {
   hp: number = PLAYER.maxHp;
   maxHp: number = PLAYER.maxHp;
   speedMul = 1;
+  /** A1 抽卡 buff:移速/冲刺冷却倍率,由 Game 设置。 */
+  buffSpeedMul = 1;
+  dashCdMul = 1;
 
   bobPhase = 0;
   bobOffset = 0;
@@ -49,6 +52,8 @@ export class Player {
     this.grounded = true;
     this.maxHp = PLAYER.maxHp;
     this.speedMul = 1;
+    this.buffSpeedMul = 1;
+    this.dashCdMul = 1;
     this.dashTime = 0;
     this.dashCooldown = 0;
   }
@@ -71,7 +76,7 @@ export class Player {
     this.dashDirX = wx / len;
     this.dashDirZ = wz / len;
     this.dashTime = DASH.duration;
-    this.dashCooldown = DASH.cooldown;
+    this.dashCooldown = DASH.cooldown * this.dashCdMul;
     return true;
   }
 
@@ -158,7 +163,9 @@ export class Player {
     wx /= len;
     wz /= len;
     const speed =
-      (sprint ? PLAYER.sprintSpeed : PLAYER.walkSpeed) * this.speedMul;
+      (sprint ? PLAYER.sprintSpeed : PLAYER.walkSpeed) *
+      this.speedMul *
+      this.buffSpeedMul;
     const res = moveWithCollision(
       this.position.x,
       this.position.z,

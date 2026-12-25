@@ -6,6 +6,7 @@ import {
   ItemId,
 } from './Weapons';
 import { EnemyKind } from './Enemy';
+import { BuffDef, WaveModifier } from './Buffs';
 import { RadarBlip, DropPos } from './EnemyManager';
 import { RADAR_RANGE } from './constants';
 import {
@@ -22,6 +23,7 @@ export type OverlayName =
   | 'dead'
   | 'shop'
   | 'board'
+  | 'draft'
   | 'none';
 export type ShopTab = 'weapons' | 'upgrades' | 'items';
 
@@ -77,6 +79,7 @@ export interface HudCallbacks {
   onShopTab: () => void;
   onShowBoard: () => void;
   onHideBoard: () => void;
+  onDraftPick: (id: string) => void;
 }
 
 function escapeHtml(text: string): string {
@@ -124,7 +127,7 @@ export class Hud {
   private radarCtx = (document.getElementById('radar') as HTMLCanvasElement).getContext('2d')!;
 
   private overlays: Record<
-    'start' | 'pause' | 'dead' | 'shop' | 'board',
+    'start' | 'pause' | 'dead' | 'shop' | 'board' | 'draft',
     HTMLElement
   > = {
     start: document.getElementById('overlay-start') as HTMLElement,
@@ -132,7 +135,11 @@ export class Hud {
     dead: document.getElementById('overlay-dead') as HTMLElement,
     shop: document.getElementById('overlay-shop') as HTMLElement,
     board: document.getElementById('overlay-board') as HTMLElement,
+    draft: document.getElementById('overlay-draft') as HTMLElement,
   };
+
+  private draftGrid = document.getElementById('draft-grid') as HTMLElement;
+  private modPill = document.getElementById('mod-pill') as HTMLElement;
 
   private boardList = document.getElementById('board-list') as HTMLElement;
   private itemNameInput = document.getElementById(
@@ -271,6 +278,33 @@ export class Hud {
     };
     this.sensStart.addEventListener('input', () => sensHandler(this.sensStart));
     this.sensPause.addEventListener('input', () => sensHandler(this.sensPause));
+
+    this.draftGrid.addEventListener('click', (e) => {
+      const card = (e.target as HTMLElement).closest(
+        '.draft-card'
+      ) as HTMLElement | null;
+      if (card?.dataset.id) callbacks.onDraftPick(card.dataset.id);
+    });
+  }
+
+  renderDraft(cards: BuffDef[]): void {
+    this.draftGrid.innerHTML = cards
+      .map(
+        (c) => `<div class="draft-card" data-id="${c.id}">
+          <div class="dc-icon">${c.icon}</div>
+          <h3>${c.name}</h3>
+          <p>${c.desc}</p>
+        </div>`
+      )
+      .join('');
+  }
+
+  setModifier(mod: WaveModifier | null): void {
+    this.modPill.classList.toggle('hidden', mod === null);
+    if (mod) {
+      this.modPill.textContent = `修饰符 · ${mod.name}`;
+      this.modPill.title = mod.desc;
+    }
   }
 
   setOverlay(name: OverlayName): void {

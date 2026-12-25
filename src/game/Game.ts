@@ -9,6 +9,7 @@ import { FloatText } from './FloatText';
 import { Hud, ShopData, ShopUpgradeView } from './HUD';
 import { AudioSystem } from './Audio';
 import { TouchControls } from './TouchControls';
+import { BUFF_DEFS, pickDraftCards } from './Buffs';
 import {
   DEFAULT_WEAPON,
   getWeaponDef,
@@ -32,7 +33,14 @@ import {
   BASE_FOV,
 } from './constants';
 
-type GameState = 'menu' | 'playing' | 'paused' | 'dead' | 'shop' | 'board';
+type GameState =
+  | 'menu'
+  | 'playing'
+  | 'paused'
+  | 'dead'
+  | 'shop'
+  | 'board'
+  | 'draft';
 
 const MOVE_KEYS = ['KeyW', 'KeyA', 'KeyS', 'KeyD'];
 
@@ -63,6 +71,7 @@ export class Game {
   private overloadTime = 0;
   private sensitivity = DEFAULT_SENSITIVITY;
   private intermissionText: string | null = null;
+  private buffs: Record<string, number> = {};
 
   private streak = 0;
   private comboTimer = 0;
@@ -120,6 +129,7 @@ export class Game {
       onShopTab: () => this.audio.uiClick(),
       onShowBoard: () => this.showBoard(),
       onHideBoard: () => this.hideBoard(),
+      onDraftPick: (id) => this.pickDraft(id),
     });
     this.hud.setSensitivity(
       Math.round(DEFAULT_SENSITIVITY / SENSITIVITY_SCALE)
@@ -169,6 +179,14 @@ export class Game {
 
     this.wireEnemyCallbacks();
     this.addListeners();
+    if (localStorage.getItem('sfsf-music') === '0') {
+      this.audio.setMusicEnabled(false);
+    }
+    (document.getElementById('btn-music') as HTMLElement).addEventListener(
+      'click',
+      () => this.toggleMusic()
+    );
+    this.updateMusicLabel();
     this.hud.setOverlay('start');
     this.hud.setShowHud(false);
 
@@ -240,6 +258,7 @@ export class Game {
     if (this.state !== 'playing') return;
     this.state = 'paused';
     this.firing = false;
+    this.audio.updateMusic(0);
     this.keys.clear();
     this.touchControls?.setVisible(false);
     this.hud.setOverlay('pause');
@@ -273,6 +292,61 @@ export class Game {
     // 桌面端界面在重新锁定成功后才关闭(见 onPointerLockChange);触屏在 requestLock 内直接恢复
   }
 
+  // ---------------- A1:波次抽卡 ----------------
+
+  private startDraft(): void {
+    if (this.state !== 'playing') return;
+    this.state = 'draft';
+    this.firing = false;
+    this.keys.clear();
+    this.touchControls?.setVisible(false);
+    if (document.pointerLockElement) document.exitPointerLock();
+    this.hud.renderDraft(pickDraftCards(3));
+    this.hud.setOverlay('draft');
+  }
+
+  private pickDraft(id: string): void {
+    if (this.state !== 'draft') return;
+    this.buffs[id] = (this.buffs[id] ?? 0) + 1;
+    if (id === 'maxhp') {
+      this.player.maxHp += 20;
+      this.player.heal(20);
+    }
+    this.applyBuffs();
+    this.audio.upgrade();
+    const def = BUFF_DEFS.find((d) => d.id === id);
+    if (def) this.floatTextAtView(`${def.icon} ${def.name}`, '#6ff7d2');
+    this.state = 'playing';
+    this.hud.setOverlay('none');
+    this.blurActiveElement();
+    this.touchControls?.setVisible(true);
+    this.requestLock();
+  }
+
+  private applyBuffs(): void {
+    const b = this.buffs;
+    this.weapon.fireRateMul = 1 / (1 + 0.08 * (b.rate ?? 0));
+    this.weapon.reloadMul = 1 / (1 + 0.25 * (b.reload ?? 0));
+    this.player.buffSpeedMul = 1 + 0.08 * (b.speed ?? 0);
+    this.player.dashCdMul = Math.pow(0.8, b.dash ?? 0);
+    this.enemies.dropBonusMul = 1 + 0.6 * (b.drop ?? 0);
+    this.enemies.pickupMul = 1 + 0.6 * (b.magnet ?? 0);
+  }
+
+  // ---------------- A4:音乐开关 ----------------
+
+  private toggleMusic(): void {
+    const on = !this.audio.musicOn;
+    this.audio.setMusicEnabled(on);
+    localStorage.setItem('sfsf-music', on ? '1' : '0');
+    this.updateMusicLabel();
+  }
+
+  private updateMusicLabel(): void {
+    const btn = document.getElementById('btn-music') as HTMLElement | null;
+    if (btn) btn.textContent = `音乐：${this.audio.musicOn ? '开' : '关'}`;
+  }
+
   private boardReturn: 'menu' | 'dead' = 'menu';
 
   private showBoard(): void {
@@ -294,6 +368,7 @@ export class Game {
   private gameOver(): void {
     this.state = 'dead';
     this.firing = false;
+    this.audio.updateMusic(0);
     this.keys.clear();
     this.touchControls?.setVisible(false);
     document.exitPointerLock();
@@ -323,6 +398,9 @@ export class Game {
     this.items = { medkit: 0, shield: 0, overload: 0 };
     this.shieldTime = 0;
     this.overloadTime = 0;
+    this.buffs = {};
+    this.applyBuffs();
+    this.hud.setModifier(null);
     this.streak = 0;
     this.comboTimer = 0;
     this.intermissionText = null;
@@ -544,9 +622,11 @@ export class Game {
 
     this.enemies.onEnemyKilled = (kind, wave, pos) => {
       this.streak++;
-      this.comboTimer = COMBO.window;
+      this.comboTimer = COMBO.window + 1.5 * (this.buffs.combo ?? 0);
       const mult = this.comboMult();
-      const gain = Math.round(this.baseKillReward(kind, wave) * mult);
+      const gain = Math.round(
+        this.baseKillReward(kind, wave) * mult * this.enemies.rewardMul
+      );
       this.score += gain;
       this.credits += gain;
       this.audio.enemyDeath();
@@ -555,15 +635,38 @@ export class Game {
         `+${gain}`,
         '#ffd166'
       );
+      // A3:近距离击杀回血,鼓励贴脸进攻而不是架枪
+      const closeHeal = 6 * (this.buffs.closeheal ?? 0);
+      if (closeHeal > 0 && pos.distanceTo(this.player.position) < 6) {
+        this.player.heal(closeHeal);
+        this.floatText.add(
+          new THREE.Vector3(pos.x, pos.y + 1.2, pos.z),
+          `+${closeHeal} 生命`,
+          '#6dff5e',
+          0.8
+        );
+      }
       this.hud.setCombo(this.streak >= 2 ? this.streak : null, mult);
     };
 
     this.enemies.onWaveClear = (wave) => {
-      const bonus = 200 + wave * 100;
+      const bonus = Math.round(
+        (200 + wave * 100) *
+          (1 + 0.5 * (this.buffs.waveclear ?? 0)) *
+          this.enemies.rewardMul
+      );
       this.score += bonus;
       this.credits += bonus;
       this.audio.waveClear();
       this.hud.waveBanner(`波次清除 +${bonus}`);
+      this.startDraft();
+    };
+
+    this.enemies.onWaveModifier = (mod) => {
+      this.hud.setModifier(mod);
+      if (mod) {
+        this.floatTextAtView(`修饰符：${mod.name}（${mod.desc}）`, '#ff8d7a');
+      }
     };
 
     this.enemies.onWaveStart = (wave) => {
@@ -628,6 +731,8 @@ export class Game {
       if (this.state === 'playing') this.openShop();
       else if (this.state === 'shop') this.closeShop();
     }
+
+    if (e.code === 'KeyM' && !e.repeat) this.toggleMusic();
 
     if (e.code === 'Digit1') this.useItem('medkit');
     else if (e.code === 'Digit2') this.useItem('shield');
@@ -806,6 +911,13 @@ export class Game {
     this.overloadTime = Math.max(0, this.overloadTime - dt);
     this.weapon.infiniteAmmo = this.shieldTime > 0;
 
+    // A4:音乐强度随波次/敌人数量/连杀/BOSS 提升
+    let musicLevel = 0;
+    if (this.enemies.wave >= 1) musicLevel = 1;
+    if (this.enemies.wave >= 4 || this.enemies.remaining >= 8) musicLevel = 2;
+    if (this.enemies.boss || this.streak >= 8) musicLevel = 3;
+    this.audio.updateMusic(musicLevel);
+
     const p = this.player;
     this.camera.position.set(
       p.position.x,
@@ -879,11 +991,14 @@ export class Game {
     const damage =
       this.weapon.def.damage *
       (1 + this.upgrades.damage * 0.1) *
+      (1 + 0.12 * (this.buffs.damage ?? 0)) *
       (this.overloadTime > 0 ? 2 : 1);
+
+    const critChance = 0.15 * (this.buffs.crit ?? 0);
 
     for (const hit of hits) {
       if (!hit.enemy) continue;
-      const crit = hit.head;
+      const crit = hit.head || (critChance > 0 && Math.random() < critChance);
       const dmg = damage * hit.damageMul * (crit ? 2 : 1);
       this.hud.hitMarker();
       this.audio.enemyHit();
