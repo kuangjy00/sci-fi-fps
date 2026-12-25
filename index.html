@@ -130,6 +130,9 @@
     .shop-stats { list-style: none; font-size: 12px; color: #9fc3d5; display: grid; grid-template-columns: 1fr 1fr; gap: 4px 10px; }
     .shop-stats b { color: #cfe7ef; }
     .shop-price { font-size: 13px; color: #ffd166; font-weight: 700; }
+    /* M4:武器进化节点说明 */
+    .shop-evolve { font-size: 11px; color: #9fc3d5; line-height: 1.45; border-left: 2px solid rgba(255, 209, 102, .5); padding-left: 8px; }
+    .shop-evolve.done { color: #ffd166; border-left-color: #ffd166; }
     .shop-card button { width: 100%; font-size: 14px; letter-spacing: 2px; padding: 9px 0; }
     #shop-message { min-height: 22px; font-size: 14px; color: #ff8d7a; letter-spacing: 2px; margin-bottom: 10px; }
 
@@ -188,6 +191,19 @@
     /* ---------- 波次修饰符 ---------- */
     #mod-pill { position: absolute; top: 54px; left: 50%; transform: translateX(-50%); background: rgba(40, 16, 10, .8); border: 1px solid rgba(255, 120, 80, .55); color: #ffb59d; padding: 4px 14px; border-radius: 4px; font-size: 12px; letter-spacing: 1px; white-space: nowrap; }
 
+    /* ---------- M4:构筑状态显示 ---------- */
+    #build-chip { position: absolute; right: 28px; bottom: 118px; pointer-events: auto; cursor: pointer; }
+    #build-summary { display: flex; gap: 6px; align-items: center; background: rgba(8, 16, 26, .72); border: 1px solid rgba(64, 190, 230, .35); border-radius: 4px; padding: 3px 8px; }
+    .bs-school { font-size: 12px; color: #7d97a5; font-variant-numeric: tabular-nums; letter-spacing: 1px; }
+    .bs-school.active { font-weight: 700; text-shadow: 0 0 8px currentColor; }
+    #build-expand { position: absolute; bottom: 100%; right: 0; margin-bottom: 6px; width: 250px; background: rgba(8, 16, 26, .92); border: 1px solid rgba(64, 190, 230, .45); border-radius: 6px; padding: 10px 12px; text-align: left; }
+    .build-row { margin-bottom: 8px; }
+    .build-row-head { display: block; font-size: 12px; font-weight: 700; letter-spacing: 1px; }
+    .build-row-desc { display: block; font-size: 10px; color: #7d97a5; line-height: 1.4; margin-top: 2px; }
+    .build-track { display: block; height: 3px; margin-top: 4px; background: rgba(64, 190, 230, .15); border-radius: 2px; overflow: hidden; }
+    .build-fill { display: block; height: 100%; }
+    .build-weapon { border-top: 1px solid rgba(64, 190, 230, .25); padding-top: 6px; font-size: 11px; color: #ffd166; letter-spacing: 1px; }
+
     /* ---------- M3:任务事件指示条 ---------- */
     #mission-hud { position: absolute; top: 140px; left: 50%; transform: translateX(-50%); background: rgba(8, 16, 26, .78); border: 1px solid rgba(64, 190, 230, .4); border-radius: 6px; padding: 6px 14px; min-width: 230px; }
     #mission-row { display: flex; align-items: center; gap: 8px; }
@@ -240,11 +256,16 @@
     body.touch .shop-panel { padding: 18px 12px; }
     body.touch .shop-card { width: min(100%, 300px); }
     body.touch #mod-pill { top: 44px; font-size: 10px; }
+    /* M4:触屏构筑徽章 — 左上角缩略,展开面板向下展开 */
+    body.touch #build-chip { right: auto; left: 8px; bottom: auto; top: 40px; }
+    body.touch #build-summary { padding: 2px 6px; gap: 4px; }
+    body.touch .bs-school { font-size: 10px; }
+    body.touch #build-expand { bottom: auto; top: 100%; right: auto; left: 0; margin: 4px 0 0; width: 210px; }
     body.touch #mission-hud { top: 100px; min-width: 180px; padding: 4px 10px; }
     body.touch #mission-name { font-size: 11px; letter-spacing: 1px; }
     body.touch #mission-sub { font-size: 10px; }
   </style>
-  <script type="module" crossorigin src="./assets/index-C1RsEG7s.js"></script>
+  <script type="module" crossorigin src="./assets/index-BFCNdWjt.js"></script>
 </head>
 <body>
   <div id="app"></div>
@@ -264,6 +285,10 @@
       <div class="pill">武器<b id="weapon-name">突击步枪</b></div>
     </div>
     <div id="mod-pill" class="hidden"></div>
+    <div id="build-chip" class="hidden" title="点击展开构筑详情">
+      <div id="build-summary"></div>
+      <div id="build-expand" class="hidden"></div>
+    </div>
     <div id="boss-bar" class="hidden">
       <div class="boss-label">BOSS</div>
       <div id="boss-track"><div id="boss-fill"></div></div>
