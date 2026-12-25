@@ -33,5 +33,6 @@ export const WEAPON = {
 
 export const DEFAULT_SENSITIVITY = 0.0022;
 export const SENSITIVITY_SCALE = 0.0001; // 滑块值 * 缩放 = 实际灵敏度
+export const TOUCH_LOOK_SCALE = 1.5; // 触屏滑动距离相对鼠标位移的放大倍数
 export const MAX_PITCH = Math.PI / 2 - 0.05;
 export const BASE_FOV = 75;

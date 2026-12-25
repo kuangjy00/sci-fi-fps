@@ -8,6 +8,7 @@ import { Effects } from './Effects';
 import { FloatText } from './FloatText';
 import { Hud, ShopData, ShopUpgradeView } from './HUD';
 import { AudioSystem } from './Audio';
+import { TouchControls } from './TouchControls';
 import {
   DEFAULT_WEAPON,
   getWeaponDef,
@@ -18,6 +19,7 @@ import {
   MAX_DELTA,
   DEFAULT_SENSITIVITY,
   SENSITIVITY_SCALE,
+  TOUCH_LOOK_SCALE,
   MAX_PITCH,
   DASH,
   COMBO,
@@ -61,6 +63,9 @@ export class Game {
   private firing = false;
   private rafId = 0;
   private disposed = false;
+  private isTouch = window.matchMedia('(pointer: coarse)').matches;
+  private touchControls: TouchControls | null = null;
+  private touchMove = { x: 0, y: 0, sprint: false };
 
   constructor(container: HTMLElement) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -99,6 +104,48 @@ export class Game {
       Math.round(DEFAULT_SENSITIVITY / SENSITIVITY_SCALE)
     );
 
+    if (this.isTouch) {
+      document.body.classList.add('touch');
+      this.touchControls = new TouchControls({
+        onMove: (x, y, sprint) => {
+          this.touchMove.x = x;
+          this.touchMove.y = y;
+          this.touchMove.sprint = sprint;
+        },
+        onLook: (dx, dy) => {
+          if (this.state !== 'playing') return;
+          this.player.look(
+            dx * TOUCH_LOOK_SCALE,
+            dy,
+            this.sensitivity,
+            MAX_PITCH
+          );
+        },
+        onFire: (down) => {
+          this.firing = down && this.state === 'playing';
+        },
+        onJump: () => {
+          if (this.state === 'playing' && this.player.jump()) {
+            this.audio.jump();
+          }
+        },
+        onReload: () => {
+          if (this.state === 'playing') this.weapon.startReload();
+        },
+        onDash: () => {
+          if (this.state !== 'playing') return;
+          const dir = this.currentWishDir();
+          if (this.player.tryDash(dir.x, dir.z)) this.audio.dash();
+        },
+        onShop: () => {
+          if (this.state === 'playing') this.openShop();
+        },
+        onPause: () => {
+          this.pause();
+        },
+      });
+    }
+
     this.wireEnemyCallbacks();
     this.addListeners();
     this.hud.setOverlay('start');
@@ -112,6 +159,11 @@ export class Game {
   private requestLock(): void {
     this.audio.unlock();
     this.hud.lockHint(null);
+    if (this.isTouch) {
+      // 触屏没有指针锁定,直接推进状态机
+      this.applyLockSuccess();
+      return;
+    }
     try {
       const result = this.renderer.domElement.requestPointerLock() as unknown;
       if (result instanceof Promise) {
@@ -124,6 +176,20 @@ export class Game {
     }
   }
 
+  /** 锁定成功(或触屏等效操作)后的状态推进。 */
+  private applyLockSuccess(): void {
+    if (this.state === 'menu' || this.state === 'dead') {
+      this.beginPlay();
+    } else if (this.state === 'paused') {
+      this.resume();
+    } else if (this.state === 'shop') {
+      this.state = 'playing';
+      this.hud.setOverlay('none');
+      this.blurActiveElement();
+      this.touchControls?.setVisible(true);
+    }
+  }
+
   private beginPlay(): void {
     this.resetRun();
     this.state = 'playing';
@@ -131,6 +197,7 @@ export class Game {
     this.hud.setShowHud(true);
     this.hud.waveBanner('准备战斗');
     this.blurActiveElement();
+    this.touchControls?.setVisible(true);
   }
 
   private pause(): void {
@@ -138,6 +205,7 @@ export class Game {
     this.state = 'paused';
     this.firing = false;
     this.keys.clear();
+    this.touchControls?.setVisible(false);
     this.hud.setOverlay('pause');
   }
 
@@ -146,6 +214,7 @@ export class Game {
     this.state = 'playing';
     this.hud.setOverlay('none');
     this.blurActiveElement();
+    this.touchControls?.setVisible(true);
   }
 
   private openShop(): void {
@@ -154,6 +223,7 @@ export class Game {
     this.firing = false;
     this.keys.clear();
     this.audio.uiClick();
+    this.touchControls?.setVisible(false);
     document.exitPointerLock();
     this.hud.shopMessage(null);
     this.renderShopUI();
@@ -164,13 +234,14 @@ export class Game {
     if (this.state !== 'shop') return;
     this.audio.uiClick();
     this.requestLock();
-    // 界面在重新锁定成功后才关闭(见 onPointerLockChange)
+    // 桌面端界面在重新锁定成功后才关闭(见 onPointerLockChange);触屏在 requestLock 内直接恢复
   }
 
   private gameOver(): void {
     this.state = 'dead';
     this.firing = false;
     this.keys.clear();
+    this.touchControls?.setVisible(false);
     document.exitPointerLock();
     this.audio.explosion();
     this.hud.finalScore(this.score, this.enemies.wave);
@@ -427,12 +498,26 @@ export class Game {
     this.firing = false;
   };
 
-  /** 当前按键对应的世界方向(与 Player 移动公式一致)。 */
-  private currentWishDir(): { x: number; z: number } {
-    const forwardInput =
+  /** 键盘 + 虚拟摇杆合并后的移动输入。 */
+  private moveInput(): { forward: number; strafe: number; sprint: boolean } {
+    const keyForward =
       (this.keys.has('KeyW') ? 1 : 0) - (this.keys.has('KeyS') ? 1 : 0);
-    const strafeInput =
+    const keyStrafe =
       (this.keys.has('KeyD') ? 1 : 0) - (this.keys.has('KeyA') ? 1 : 0);
+    const clamp = (v: number): number => Math.max(-1, Math.min(1, v));
+    return {
+      forward: clamp(keyForward + this.touchMove.y),
+      strafe: clamp(keyStrafe + this.touchMove.x),
+      sprint:
+        this.keys.has('ShiftLeft') ||
+        this.keys.has('ShiftRight') ||
+        this.touchMove.sprint,
+    };
+  }
+
+  /** 当前移动输入对应的世界方向(与 Player 移动公式一致)。 */
+  private currentWishDir(): { x: number; z: number } {
+    const { forward: forwardInput, strafe: strafeInput } = this.moveInput();
     const sin = Math.sin(this.player.yaw);
     const cos = Math.cos(this.player.yaw);
     let x = -sin * forwardInput + cos * strafeInput;
@@ -466,15 +551,7 @@ export class Game {
     const locked = document.pointerLockElement === this.renderer.domElement;
     if (locked) {
       this.hud.lockHint(null);
-      if (this.state === 'menu' || this.state === 'dead') {
-        this.beginPlay();
-      } else if (this.state === 'paused') {
-        this.resume();
-      } else if (this.state === 'shop') {
-        this.state = 'playing';
-        this.hud.setOverlay('none');
-        this.blurActiveElement();
-      }
+      this.applyLockSuccess();
     } else if (this.state === 'playing') {
       this.pause();
     }
@@ -541,11 +618,8 @@ export class Game {
   };
 
   private updatePlaying(dt: number): void {
-    const forwardInput =
-      (this.keys.has('KeyW') ? 1 : 0) - (this.keys.has('KeyS') ? 1 : 0);
-    const strafeInput =
-      (this.keys.has('KeyD') ? 1 : 0) - (this.keys.has('KeyA') ? 1 : 0);
-    const sprint = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+    const { forward: forwardInput, strafe: strafeInput, sprint } =
+      this.moveInput();
 
     const result = this.player.update(
       dt,

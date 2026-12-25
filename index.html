@@ -2,13 +2,14 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <title>星际训练场 · Sci-Fi FPS</title>
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
-    html, body { width: 100%; height: 100%; overflow: hidden; background: #05070d; }
-    body { font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif; color: #cfe7ef; user-select: none; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: #05070d; overscroll-behavior: none; }
+    body { font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif; color: #cfe7ef; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
     #app, #app canvas { position: fixed; inset: 0; display: block; }
+    #app canvas { touch-action: none; }
     .hidden { display: none !important; }
 
     /* ---------- HUD ---------- */
@@ -106,6 +107,48 @@
     #shop-message { min-height: 22px; font-size: 14px; color: #ff8d7a; letter-spacing: 2px; margin-bottom: 10px; }
 
     #lock-hint { position: fixed; bottom: 90px; left: 50%; transform: translateX(-50%); z-index: 30; background: rgba(60, 20, 10, .9); border: 1px solid rgba(255, 120, 80, .6); color: #ffb59d; padding: 8px 20px; border-radius: 6px; font-size: 14px; letter-spacing: 1px; }
+
+    /* ---------- 触屏控制 ---------- */
+    #touch-controls { position: fixed; inset: 0; z-index: 15; pointer-events: none; }
+    .tc-zone { position: absolute; pointer-events: auto; touch-action: none; }
+    #tc-joy-zone { left: 0; bottom: 0; width: 45%; height: 62%; }
+    #tc-look-zone { right: 0; top: 0; width: 55%; height: 100%; }
+    #tc-joy-base { position: absolute; width: 112px; height: 112px; margin: -56px 0 0 -56px; border-radius: 50%; border: 2px solid rgba(111, 247, 210, .35); background: rgba(8, 16, 26, .35); display: none; pointer-events: none; }
+    #tc-joy-knob { position: absolute; left: 50%; top: 50%; width: 48px; height: 48px; margin: -24px 0 0 -24px; border-radius: 50%; background: rgba(111, 247, 210, .5); box-shadow: 0 0 12px rgba(111, 247, 210, .5); }
+    .tc-btn { position: absolute; pointer-events: auto; touch-action: none; border-radius: 50%; border: 1px solid rgba(64, 190, 230, .5); background: rgba(8, 16, 26, .55); color: #9fc3d5; display: flex; align-items: center; justify-content: center; padding: 0; font-family: inherit; letter-spacing: 2px; }
+    .tc-btn.active { background: rgba(111, 247, 210, .35); color: #eafff5; }
+    #tc-fire { right: 26px; bottom: 42px; width: 96px; height: 96px; font-size: 16px; font-weight: 700; border-color: rgba(255, 93, 93, .6); }
+    #tc-jump { right: 140px; bottom: 30px; width: 60px; height: 60px; font-size: 13px; }
+    #tc-reload { right: 124px; bottom: 108px; width: 56px; height: 56px; font-size: 12px; }
+    #tc-dash { right: 38px; bottom: 158px; width: 56px; height: 56px; font-size: 12px; }
+    #tc-shop { right: 44px; bottom: 236px; width: 50px; height: 50px; font-size: 12px; }
+    #tc-pause { right: 12px; top: 10px; width: 40px; height: 40px; font-size: 13px; }
+
+    /* ---------- 触屏设备布局 ---------- */
+    .controls-touch { display: none; }
+    body.touch .controls-desktop { display: none; }
+    body.touch .controls-touch { display: grid; }
+    body.touch #top-bar { top: 8px; flex-wrap: wrap; justify-content: center; max-width: 94vw; gap: 6px; }
+    body.touch .pill { font-size: 11px; padding: 3px 8px; }
+    body.touch .pill b { font-size: 13px; margin-left: 4px; }
+    body.touch #bottom-bar { left: 10px; right: auto; top: 78px; bottom: auto; flex-direction: column; align-items: flex-start; gap: 4px; }
+    body.touch #health-wrap { width: 150px; height: 14px; }
+    body.touch #health-text { font-size: 10px; }
+    body.touch #ammo-wrap { padding: 4px 10px; text-align: left; }
+    body.touch #ammo { font-size: 20px; }
+    body.touch #ammo-sep { font-size: 12px; }
+    body.touch #radar-wrap { left: auto; right: 10px; top: 78px; bottom: auto; width: 84px; height: 84px; }
+    body.touch #radar { width: 84px; height: 84px; }
+    body.touch #boss-bar { top: 172px; width: min(70vw, 300px); }
+    body.touch #combo { top: 208px; font-size: 13px; }
+    body.touch #wave-banner { top: 30%; font-size: 26px; letter-spacing: 4px; }
+    body.touch #intermission { top: 40%; font-size: 14px; letter-spacing: 2px; }
+    body.touch #shop-hint { display: none; }
+    body.touch .panel { padding: 24px 18px; max-width: 94vw; }
+    body.touch .panel h1 { font-size: 26px; letter-spacing: 5px; }
+    body.touch .controls { font-size: 12px; gap: 6px 16px; }
+    body.touch .shop-panel { padding: 18px 12px; }
+    body.touch .shop-card { width: 100%; }
   </style>
 </head>
 <body>
@@ -148,7 +191,7 @@
     <div class="panel">
       <h1>星际训练场</h1>
       <p class="sub">第一人称射击 · 波次生存</p>
-      <ul class="controls">
+      <ul class="controls controls-desktop">
         <li><b>WASD</b>移动</li>
         <li><b>鼠标</b>视角</li>
         <li><b>Shift</b>冲刺</li>
@@ -158,6 +201,15 @@
         <li><b>双击WASD</b>闪避冲刺</li>
         <li><b>B</b>武器商店</li>
         <li><b>Esc</b>暂停</li>
+      </ul>
+      <ul class="controls controls-touch">
+        <li><b>左半屏</b>按住滑动 = 移动摇杆</li>
+        <li><b>右半屏</b>滑动 = 转视角</li>
+        <li><b>摇杆推满</b>冲刺</li>
+        <li><b>射击</b>键按住开火</li>
+        <li><b>跳/换弹/冲刺</b>按钮</li>
+        <li><b>商店</b>按钮 = 武器商店</li>
+        <li><b>‖</b>按钮 = 暂停</li>
       </ul>
       <div class="sens-row">
         <label for="sens-start">鼠标灵敏度</label>
@@ -201,6 +253,18 @@
       <p id="shop-message"></p>
       <button id="btn-shop-close">返回战斗 (B)</button>
     </div>
+  </div>
+
+  <div id="touch-controls" class="hidden">
+    <div id="tc-look-zone" class="tc-zone"></div>
+    <div id="tc-joy-zone" class="tc-zone"></div>
+    <div id="tc-joy-base"><div id="tc-joy-knob"></div></div>
+    <button id="tc-fire" class="tc-btn">射击</button>
+    <button id="tc-jump" class="tc-btn">跳</button>
+    <button id="tc-reload" class="tc-btn">换弹</button>
+    <button id="tc-dash" class="tc-btn">冲刺</button>
+    <button id="tc-shop" class="tc-btn">商店</button>
+    <button id="tc-pause" class="tc-btn">‖</button>
   </div>
 
   <div id="lock-hint" class="hidden"></div>
