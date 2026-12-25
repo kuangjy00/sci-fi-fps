@@ -5,9 +5,8 @@ export interface ScoreEntry {
   ts: number;
 }
 
-// Netlify 函数的绝对地址(GitHub 域名跨域调用用)。
-// TODO: 连接 GitHub 自动部署后,把 Netlify 新站点地址填进来。
-const NETLIFY_API_BASE = 'https://REPLACE-WITH-NETLIFY-SITE.netlify.app';
+// Netlify 函数的绝对地址(GitHub Pages 等非 netlify.app 域名跨域调用用)。
+const NETLIFY_API_BASE = 'https://kjy-fps-demo1.netlify.app';
 
 function apiBase(): string {
   const host = location.hostname;
