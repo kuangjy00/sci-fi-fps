@@ -1,0 +1,676 @@
+import * as THREE from 'three';
+import { buildArena, Arena } from './Arena';
+import { Player } from './Player';
+import { Weapon } from './Weapon';
+import { EnemyManager } from './EnemyManager';
+import { EnemyKind } from './Enemy';
+import { Effects } from './Effects';
+import { FloatText } from './FloatText';
+import { Hud, ShopData, ShopUpgradeView } from './HUD';
+import { AudioSystem } from './Audio';
+import {
+  DEFAULT_WEAPON,
+  getWeaponDef,
+  UPGRADE_DEFS,
+  UpgradeId,
+} from './Weapons';
+import {
+  MAX_DELTA,
+  DEFAULT_SENSITIVITY,
+  SENSITIVITY_SCALE,
+  MAX_PITCH,
+  DASH,
+  COMBO,
+  BASE_FOV,
+} from './constants';
+
+type GameState = 'menu' | 'playing' | 'paused' | 'dead' | 'shop';
+
+const MOVE_KEYS = ['KeyW', 'KeyA', 'KeyS', 'KeyD'];
+
+export class Game {
+  private renderer: THREE.WebGLRenderer;
+  private scene = new THREE.Scene();
+  private camera: THREE.PerspectiveCamera;
+  private clock = new THREE.Clock();
+
+  private hud: Hud;
+  private audio = new AudioSystem();
+  private arena: Arena;
+  private effects: Effects;
+  private floatText: FloatText;
+  private player = new Player();
+  private weapon: Weapon;
+  private enemies: EnemyManager;
+
+  private state: GameState = 'menu';
+  private score = 0;
+  private credits = 0;
+  private ownedWeapons = new Set<string>([DEFAULT_WEAPON.id]);
+  private equippedId = DEFAULT_WEAPON.id;
+  private upgrades: Record<UpgradeId, number> = { damage: 0, health: 0, speed: 0 };
+  private sensitivity = DEFAULT_SENSITIVITY;
+  private intermissionText: string | null = null;
+
+  private streak = 0;
+  private comboTimer = 0;
+  private lastTapCode = '';
+  private lastTapTime = 0;
+
+  private keys = new Set<string>();
+  private firing = false;
+  private rafId = 0;
+  private disposed = false;
+
+  constructor(container: HTMLElement) {
+    this.renderer = new THREE.WebGLRenderer({ antialias: true });
+    this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    container.appendChild(this.renderer.domElement);
+
+    this.camera = new THREE.PerspectiveCamera(
+      BASE_FOV,
+      window.innerWidth / window.innerHeight,
+      0.05,
+      200
+    );
+    this.camera.rotation.order = 'YXZ';
+    this.scene.add(this.camera);
+
+    this.arena = buildArena(this.scene);
+    this.effects = new Effects(this.scene);
+    this.floatText = new FloatText(this.scene);
+    this.weapon = new Weapon(this.camera, this.effects, this.audio);
+    this.weapon.setCollidables(this.arena.collidables);
+    this.enemies = new EnemyManager(this.scene, this.effects);
+
+    this.hud = new Hud({
+      onStart: () => this.requestLock(),
+      onRestart: () => this.requestLock(),
+      onResume: () => this.requestLock(),
+      onShopClose: () => this.closeShop(),
+      onBuy: (id) => this.buyWeapon(id),
+      onEquip: (id) => this.equipWeapon(id),
+      onUpgrade: (id) => this.buyUpgrade(id as UpgradeId),
+      onSensitivity: (v) => this.setSensitivity(v),
+      onShopTab: () => this.audio.uiClick(),
+    });
+    this.hud.setSensitivity(
+      Math.round(DEFAULT_SENSITIVITY / SENSITIVITY_SCALE)
+    );
+
+    this.wireEnemyCallbacks();
+    this.addListeners();
+    this.hud.setOverlay('start');
+    this.hud.setShowHud(false);
+
+    this.tick();
+  }
+
+  // ---------------- 状态机 ----------------
+
+  private requestLock(): void {
+    this.audio.unlock();
+    this.hud.lockHint(null);
+    try {
+      const result = this.renderer.domElement.requestPointerLock() as unknown;
+      if (result instanceof Promise) {
+        result.catch(() => {
+          this.hud.lockHint('指针锁定失败,请再试一次');
+        });
+      }
+    } catch {
+      this.hud.lockHint('指针锁定失败,请再试一次');
+    }
+  }
+
+  private beginPlay(): void {
+    this.resetRun();
+    this.state = 'playing';
+    this.hud.setOverlay('none');
+    this.hud.setShowHud(true);
+    this.hud.waveBanner('准备战斗');
+    this.blurActiveElement();
+  }
+
+  private pause(): void {
+    if (this.state !== 'playing') return;
+    this.state = 'paused';
+    this.firing = false;
+    this.keys.clear();
+    this.hud.setOverlay('pause');
+  }
+
+  private resume(): void {
+    if (this.state !== 'paused') return;
+    this.state = 'playing';
+    this.hud.setOverlay('none');
+    this.blurActiveElement();
+  }
+
+  private openShop(): void {
+    if (this.state !== 'playing') return;
+    this.state = 'shop';
+    this.firing = false;
+    this.keys.clear();
+    this.audio.uiClick();
+    document.exitPointerLock();
+    this.hud.shopMessage(null);
+    this.renderShopUI();
+    this.hud.setOverlay('shop');
+  }
+
+  private closeShop(): void {
+    if (this.state !== 'shop') return;
+    this.audio.uiClick();
+    this.requestLock();
+    // 界面在重新锁定成功后才关闭(见 onPointerLockChange)
+  }
+
+  private gameOver(): void {
+    this.state = 'dead';
+    this.firing = false;
+    this.keys.clear();
+    document.exitPointerLock();
+    this.audio.explosion();
+    this.hud.finalScore(this.score, this.enemies.wave);
+    this.hud.setOverlay('dead');
+  }
+
+  private resetRun(): void {
+    this.score = 0;
+    this.credits = 0;
+    this.ownedWeapons = new Set([DEFAULT_WEAPON.id]);
+    this.equippedId = DEFAULT_WEAPON.id;
+    this.upgrades = { damage: 0, health: 0, speed: 0 };
+    this.streak = 0;
+    this.comboTimer = 0;
+    this.intermissionText = null;
+    this.player.reset();
+    this.weapon.setDefinition(DEFAULT_WEAPON);
+    this.enemies.reset();
+    this.effects.reset();
+    this.floatText.reset();
+    this.hud.setCombo(null, 1);
+    this.hud.setBoss(null, 1);
+  }
+
+  private blurActiveElement(): void {
+    (document.activeElement as HTMLElement | null)?.blur();
+  }
+
+  // ---------------- 商店 ----------------
+
+  private buildShopData(): ShopData {
+    const upgrades: ShopUpgradeView[] = UPGRADE_DEFS.map((def) => {
+      const level = this.upgrades[def.id];
+      return {
+        id: def.id,
+        name: def.name,
+        desc: def.desc,
+        level,
+        maxLevel: def.maxLevel,
+        cost: level >= def.maxLevel ? null : def.cost(level),
+      };
+    });
+    return {
+      credits: this.credits,
+      owned: this.ownedWeapons,
+      equippedId: this.equippedId,
+      upgrades,
+    };
+  }
+
+  private renderShopUI(): void {
+    this.hud.renderShop(this.buildShopData());
+  }
+
+  private buyWeapon(id: string): void {
+    const def = getWeaponDef(id);
+    if (!def || this.ownedWeapons.has(id)) return;
+    if (this.credits < def.cost) {
+      this.audio.deny();
+      this.hud.shopMessage('积分不足');
+      return;
+    }
+    this.credits -= def.cost;
+    this.ownedWeapons.add(id);
+    this.audio.purchase();
+    this.equipWeapon(id, true);
+  }
+
+  private equipWeapon(id: string, silent = false): void {
+    const def = getWeaponDef(id);
+    if (!def || !this.ownedWeapons.has(id)) return;
+    this.equippedId = id;
+    this.weapon.setDefinition(def);
+    if (!silent) this.audio.uiClick();
+    this.renderShopUI();
+  }
+
+  private buyUpgrade(id: UpgradeId): void {
+    const def = UPGRADE_DEFS.find((u) => u.id === id);
+    if (!def) return;
+    const level = this.upgrades[id];
+    if (level >= def.maxLevel) return;
+    const cost = def.cost(level);
+    if (this.credits < cost) {
+      this.audio.deny();
+      this.hud.shopMessage('积分不足');
+      return;
+    }
+    this.credits -= cost;
+    this.upgrades[id] = level + 1;
+
+    if (id === 'health') {
+      this.player.maxHp += 20;
+      this.player.heal(20);
+    } else if (id === 'speed') {
+      this.player.speedMul = 1 + this.upgrades.speed * 0.06;
+    }
+
+    this.audio.upgrade();
+    this.renderShopUI();
+  }
+
+  private setSensitivity(displayValue: number): void {
+    this.sensitivity = displayValue * SENSITIVITY_SCALE;
+    this.hud.setSensitivity(displayValue);
+  }
+
+  // ---------------- 连杀 ----------------
+
+  private comboMult(): number {
+    return 1 + Math.min(Math.max(this.streak - 1, 0), COMBO.maxStacks) * COMBO.step;
+  }
+
+  private baseKillReward(kind: EnemyKind, wave: number): number {
+    switch (kind) {
+      case 'scout':
+        return 80 + wave * 8;
+      case 'tank':
+        return 220 + wave * 20;
+      case 'kamikaze':
+        return 120 + wave * 12;
+      case 'boss':
+        return 1000 + wave * 100;
+      default:
+        return 100 + wave * 10;
+    }
+  }
+
+  // ---------------- 敌人回调 ----------------
+
+  private wireEnemyCallbacks(): void {
+    this.enemies.onPlayerDamage = (damage) => {
+      if (this.state !== 'playing') return;
+      this.audio.playerHit();
+      this.player.addShake();
+      this.hud.damageFlash();
+      if (this.player.takeDamage(damage)) {
+        this.gameOver();
+      }
+    };
+
+    this.enemies.onEnemyShoot = () => {
+      if (this.state === 'playing') this.audio.enemyShoot();
+    };
+
+    this.enemies.onEnemyKilled = (kind, wave, pos) => {
+      this.streak++;
+      this.comboTimer = COMBO.window;
+      const mult = this.comboMult();
+      const gain = Math.round(this.baseKillReward(kind, wave) * mult);
+      this.score += gain;
+      this.credits += gain;
+      this.audio.enemyDeath();
+      this.floatText.add(
+        new THREE.Vector3(pos.x, pos.y + 1.8, pos.z),
+        `+${gain}`,
+        '#ffd166'
+      );
+      this.hud.setCombo(this.streak >= 2 ? this.streak : null, mult);
+    };
+
+    this.enemies.onWaveClear = (wave) => {
+      const bonus = 200 + wave * 100;
+      this.score += bonus;
+      this.credits += bonus;
+      this.audio.waveClear();
+      this.hud.waveBanner(`波次清除 +${bonus}`);
+    };
+
+    this.enemies.onWaveStart = (wave) => {
+      if (wave % 5 === 0) {
+        this.audio.bossSpawn();
+        this.hud.waveBanner('BOSS 来袭');
+      } else {
+        this.audio.waveStart();
+        this.hud.waveBanner(`第 ${wave} 波来袭`);
+      }
+    };
+
+    this.enemies.onIntermission = (secondsLeft) => {
+      if (this.state !== 'playing' && this.state !== 'menu') {
+        return;
+      }
+      this.intermissionText =
+        secondsLeft > 0 ? `下一波敌人 ${secondsLeft} 秒后到达` : null;
+    };
+
+    this.enemies.onPickup = (kind, value, pos) => {
+      if (kind === 'health') {
+        this.player.heal(value);
+        this.audio.pickup();
+        this.floatText.add(pos, `+${value} 生命`, '#6dff5e', 0.9);
+      } else {
+        this.credits += value;
+        this.audio.creditPickup();
+        this.floatText.add(pos, `+${value} 积分`, '#ffd166', 0.9);
+      }
+    };
+
+    this.enemies.onExplosion = (strength) => {
+      this.audio.explosion();
+      this.player.addShake();
+      if (strength > 0.5) this.hud.damageFlash();
+    };
+  }
+
+  // ---------------- 输入 ----------------
+
+  private onKeyDown = (e: KeyboardEvent): void => {
+    this.keys.add(e.code);
+
+    if (e.code === 'Space') {
+      e.preventDefault();
+      if (this.state === 'playing' && this.player.jump()) {
+        this.audio.jump();
+      }
+      return;
+    }
+
+    if (e.code === 'KeyR' && this.state === 'playing') {
+      this.weapon.startReload();
+    }
+
+    if (e.code === 'KeyB') {
+      if (this.state === 'playing') this.openShop();
+      else if (this.state === 'shop') this.closeShop();
+    }
+
+    // 双击方向键触发闪避冲刺
+    if (MOVE_KEYS.includes(e.code) && !e.repeat && this.state === 'playing') {
+      const now = performance.now();
+      if (
+        this.lastTapCode === e.code &&
+        now - this.lastTapTime < DASH.doubleTapMs
+      ) {
+        const dir = this.currentWishDir();
+        if (this.player.tryDash(dir.x, dir.z)) {
+          this.audio.dash();
+        }
+        this.lastTapCode = '';
+      } else {
+        this.lastTapCode = e.code;
+        this.lastTapTime = now;
+      }
+    }
+  };
+
+  private onKeyUp = (e: KeyboardEvent): void => {
+    this.keys.delete(e.code);
+  };
+
+  private onBlur = (): void => {
+    this.keys.clear();
+    this.firing = false;
+  };
+
+  /** 当前按键对应的世界方向(与 Player 移动公式一致)。 */
+  private currentWishDir(): { x: number; z: number } {
+    const forwardInput =
+      (this.keys.has('KeyW') ? 1 : 0) - (this.keys.has('KeyS') ? 1 : 0);
+    const strafeInput =
+      (this.keys.has('KeyD') ? 1 : 0) - (this.keys.has('KeyA') ? 1 : 0);
+    const sin = Math.sin(this.player.yaw);
+    const cos = Math.cos(this.player.yaw);
+    let x = -sin * forwardInput + cos * strafeInput;
+    let z = -cos * forwardInput - sin * strafeInput;
+    const len = Math.hypot(x, z);
+    if (len < 0.001) {
+      // 无方向键按下时向面朝方向冲刺
+      x = -sin;
+      z = -cos;
+    }
+    return { x, z };
+  }
+
+  private onMouseMove = (e: MouseEvent): void => {
+    if (this.state !== 'playing') return;
+    if (document.pointerLockElement !== this.renderer.domElement) return;
+    this.player.look(e.movementX, e.movementY, this.sensitivity, MAX_PITCH);
+  };
+
+  private onMouseDown = (e: MouseEvent): void => {
+    if (this.state !== 'playing') return;
+    if (document.pointerLockElement !== this.renderer.domElement) return;
+    if (e.button === 0) this.firing = true;
+  };
+
+  private onMouseUp = (e: MouseEvent): void => {
+    if (e.button === 0) this.firing = false;
+  };
+
+  private onPointerLockChange = (): void => {
+    const locked = document.pointerLockElement === this.renderer.domElement;
+    if (locked) {
+      this.hud.lockHint(null);
+      if (this.state === 'menu' || this.state === 'dead') {
+        this.beginPlay();
+      } else if (this.state === 'paused') {
+        this.resume();
+      } else if (this.state === 'shop') {
+        this.state = 'playing';
+        this.hud.setOverlay('none');
+        this.blurActiveElement();
+      }
+    } else if (this.state === 'playing') {
+      this.pause();
+    }
+  };
+
+  private onPointerLockError = (): void => {
+    this.hud.lockHint('指针锁定失败(刚按 Esc 时需稍等一秒再点),请重试');
+  };
+
+  private onResize = (): void => {
+    this.camera.aspect = window.innerWidth / window.innerHeight;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(window.innerWidth, window.innerHeight);
+  };
+
+  private onContextMenu = (e: Event): void => {
+    e.preventDefault();
+  };
+
+  private addListeners(): void {
+    window.addEventListener('keydown', this.onKeyDown);
+    window.addEventListener('keyup', this.onKeyUp);
+    window.addEventListener('blur', this.onBlur);
+    window.addEventListener('resize', this.onResize);
+    window.addEventListener('mousemove', this.onMouseMove);
+    window.addEventListener('mousedown', this.onMouseDown);
+    window.addEventListener('mouseup', this.onMouseUp);
+    document.addEventListener('pointerlockchange', this.onPointerLockChange);
+    document.addEventListener('pointerlockerror', this.onPointerLockError);
+    this.renderer.domElement.addEventListener(
+      'contextmenu',
+      this.onContextMenu
+    );
+  }
+
+  private removeListeners(): void {
+    window.removeEventListener('keydown', this.onKeyDown);
+    window.removeEventListener('keyup', this.onKeyUp);
+    window.removeEventListener('blur', this.onBlur);
+    window.removeEventListener('resize', this.onResize);
+    window.removeEventListener('mousemove', this.onMouseMove);
+    window.removeEventListener('mousedown', this.onMouseDown);
+    window.removeEventListener('mouseup', this.onMouseUp);
+    document.removeEventListener('pointerlockchange', this.onPointerLockChange);
+    document.removeEventListener('pointerlockerror', this.onPointerLockError);
+    this.renderer.domElement.removeEventListener(
+      'contextmenu',
+      this.onContextMenu
+    );
+  }
+
+  // ---------------- 主循环 ----------------
+
+  private tick = (): void => {
+    if (this.disposed) return;
+    this.rafId = requestAnimationFrame(this.tick);
+    const dt = Math.min(this.clock.getDelta(), MAX_DELTA);
+
+    if (this.state === 'playing') {
+      this.updatePlaying(dt);
+    }
+
+    this.renderer.render(this.scene, this.camera);
+  };
+
+  private updatePlaying(dt: number): void {
+    const forwardInput =
+      (this.keys.has('KeyW') ? 1 : 0) - (this.keys.has('KeyS') ? 1 : 0);
+    const strafeInput =
+      (this.keys.has('KeyD') ? 1 : 0) - (this.keys.has('KeyA') ? 1 : 0);
+    const sprint = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+
+    const result = this.player.update(
+      dt,
+      forwardInput,
+      strafeInput,
+      sprint,
+      this.arena.obstacles
+    );
+    if (result.landed) this.audio.land();
+
+    // 连杀计时
+    if (this.streak > 0) {
+      this.comboTimer -= dt;
+      if (this.comboTimer <= 0) {
+        this.streak = 0;
+        this.hud.setCombo(null, 1);
+      }
+    }
+
+    const p = this.player;
+    this.camera.position.set(
+      p.position.x,
+      p.position.y + p.bobOffset,
+      p.position.z
+    );
+    this.camera.rotation.set(
+      p.pitch + this.weapon.recoilPitch + p.shakePitch,
+      p.yaw + this.weapon.recoilYaw + p.shakeYaw,
+      0
+    );
+
+    // 冲刺/冲刺闪避的 FOV 冲击感
+    const targetFov = p.isDashing
+      ? BASE_FOV + 17
+      : sprint && result.moving
+        ? BASE_FOV + 5
+        : BASE_FOV;
+    if (Math.abs(this.camera.fov - targetFov) > 0.05) {
+      this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 9);
+      this.camera.updateProjectionMatrix();
+    }
+
+    if (this.firing) {
+      this.shoot(result.moving);
+    }
+
+    this.weapon.update(dt, result.moving, p.bobPhase);
+    this.enemies.update(dt, p.position, this.arena);
+    this.effects.update(dt);
+    this.floatText.update(dt);
+
+    this.hud.update({
+      hp: p.hp,
+      maxHp: p.maxHp,
+      ammo: this.weapon.ammo,
+      magSize: this.weapon.def.magSize,
+      score: this.score,
+      credits: this.credits,
+      wave: this.enemies.wave,
+      enemiesLeft: this.enemies.remaining,
+      weaponName: this.weapon.def.name,
+      reloading: this.weapon.reloading,
+      intermission: this.intermissionText,
+    });
+
+    const boss = this.enemies.boss;
+    this.hud.setBoss(boss ? boss.hp : null, boss ? boss.maxHp : 1);
+
+    this.hud.drawRadar(
+      p.position.x,
+      p.position.z,
+      p.yaw,
+      this.enemies.radarBlips,
+      this.enemies.dropPositions
+    );
+  }
+
+  private shoot(moving: boolean): void {
+    const hits = this.weapon.tryShoot(
+      this.camera,
+      this.enemies.enemyRoots(),
+      moving
+    );
+    if (!hits) return;
+
+    const damage = this.weapon.def.damage * (1 + this.upgrades.damage * 0.1);
+
+    for (const hit of hits) {
+      if (hit.enemy) {
+        this.hud.hitMarker();
+        this.audio.enemyHit();
+        this.floatText.add(
+          new THREE.Vector3(hit.point.x, hit.point.y + 0.35, hit.point.z),
+          String(Math.round(damage)),
+          '#ffffff',
+          0.7
+        );
+        this.enemies.applyDamage(hit.enemy, damage);
+      }
+    }
+  }
+
+  // ---------------- 清理 ----------------
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    cancelAnimationFrame(this.rafId);
+    this.removeListeners();
+    this.effects.reset();
+    this.floatText.reset();
+    this.enemies.dispose();
+    this.weapon.dispose();
+    this.audio.dispose();
+    this.scene.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (mesh.geometry) mesh.geometry.dispose();
+      const mat = mesh.material as THREE.Material | THREE.Material[] | undefined;
+      if (Array.isArray(mat)) {
+        for (const m of mat) m.dispose();
+      } else if (mat) {
+        mat.dispose();
+      }
+    });
+    this.renderer.dispose();
+    this.renderer.domElement.remove();
+  }
+}

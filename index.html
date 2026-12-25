@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>星际训练场 · Sci-Fi FPS</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: #05070d; }
+    body { font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif; color: #cfe7ef; user-select: none; }
+    #app, #app canvas { position: fixed; inset: 0; display: block; }
+    .hidden { display: none !important; }
+
+    /* ---------- HUD ---------- */
+    #hud { position: fixed; inset: 0; pointer-events: none; z-index: 10; }
+
+    #crosshair { position: absolute; left: 50%; top: 50%; width: 0; height: 0; }
+    #crosshair .ch { position: absolute; background: #6ff7d2; box-shadow: 0 0 4px rgba(111, 247, 210, .8); }
+    #crosshair .ch-t { left: -1px; top: -14px; width: 2px; height: 8px; }
+    #crosshair .ch-b { left: -1px; top: 6px;  width: 2px; height: 8px; }
+    #crosshair .ch-l { left: -14px; top: -1px; width: 8px; height: 2px; }
+    #crosshair .ch-r { left: 6px;  top: -1px; width: 8px; height: 2px; }
+    #crosshair .ch-dot { position: absolute; left: -1.5px; top: -1.5px; width: 3px; height: 3px; border-radius: 50%; background: #6ff7d2; }
+
+    #hitmarker { position: absolute; left: 50%; top: 50%; width: 0; height: 0; opacity: 0; }
+    #hitmarker span { position: absolute; width: 10px; height: 2px; background: #ff5d5d; box-shadow: 0 0 5px rgba(255, 93, 93, .9); }
+    #hitmarker .hm-1 { transform: translate(-14px, -8px) rotate(45deg); }
+    #hitmarker .hm-2 { transform: translate(4px, -8px) rotate(-45deg); }
+    #hitmarker .hm-3 { transform: translate(-14px, 6px) rotate(-45deg); }
+    #hitmarker .hm-4 { transform: translate(4px, 6px) rotate(45deg); }
+    #hitmarker.on { animation: hitmark .18s ease-out; }
+    @keyframes hitmark { 0% { opacity: 1; } 100% { opacity: 0; } }
+
+    #top-bar { position: absolute; top: 18px; left: 50%; transform: translateX(-50%); display: flex; gap: 12px; }
+    .pill { background: rgba(8, 16, 26, .72); border: 1px solid rgba(64, 190, 230, .35); border-radius: 6px; padding: 6px 14px; font-size: 13px; letter-spacing: 1px; color: #9fc3d5; white-space: nowrap; }
+    .pill b { color: #6ff7d2; font-size: 16px; margin-left: 6px; font-variant-numeric: tabular-nums; }
+    .pill.credits b { color: #ffd166; }
+
+    #bottom-bar { position: absolute; left: 28px; right: 28px; bottom: 24px; display: flex; justify-content: space-between; align-items: flex-end; }
+    #health-wrap { position: relative; width: 300px; height: 22px; background: rgba(8, 16, 26, .72); border: 1px solid rgba(64, 190, 230, .35); border-radius: 4px; overflow: hidden; }
+    #health-bar { height: 100%; width: 100%; background: linear-gradient(90deg, #17c96e, #5ff7a8); transition: width .15s ease-out; }
+    #health-bar.low { background: linear-gradient(90deg, #d43a3a, #ff7a5c); }
+    #health-text { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 700; color: #eafff5; text-shadow: 0 1px 2px #000; font-variant-numeric: tabular-nums; }
+
+    #ammo-wrap { text-align: right; background: rgba(8, 16, 26, .72); border: 1px solid rgba(64, 190, 230, .35); border-radius: 6px; padding: 8px 18px; }
+    #ammo { font-size: 34px; font-weight: 700; color: #6ff7d2; font-variant-numeric: tabular-nums; }
+    #ammo.low { color: #ff6b5d; }
+    .ammo-sep { font-size: 16px; color: #7d97a5; margin-left: 4px; }
+    #reload-hint { display: block; font-size: 12px; color: #ffc857; letter-spacing: 2px; margin-top: 2px; }
+
+    #shop-hint { position: absolute; bottom: 26px; left: 50%; transform: translateX(-50%); font-size: 12px; letter-spacing: 2px; color: rgba(159, 195, 213, .75); background: rgba(8, 16, 26, .55); padding: 4px 14px; border-radius: 4px; }
+
+    #radar-wrap { position: absolute; left: 28px; bottom: 60px; width: 140px; height: 140px; }
+    #radar { width: 140px; height: 140px; }
+
+    #boss-bar { position: absolute; top: 66px; left: 50%; transform: translateX(-50%); width: 460px; }
+    #boss-bar .boss-label { text-align: center; font-size: 12px; letter-spacing: 6px; color: #b46bff; text-shadow: 0 0 8px rgba(180, 107, 255, .8); margin-bottom: 4px; }
+    #boss-track { height: 10px; background: rgba(8, 16, 26, .75); border: 1px solid rgba(180, 107, 255, .5); border-radius: 5px; overflow: hidden; }
+    #boss-fill { height: 100%; width: 100%; background: linear-gradient(90deg, #8e44ff, #d35eff); transition: width .15s; }
+
+    #combo { position: absolute; top: 100px; left: 50%; transform: translateX(-50%); font-size: 16px; font-weight: 700; letter-spacing: 2px; color: #ffd166; text-shadow: 0 0 10px rgba(255, 209, 102, .6); }
+
+    #wave-banner { position: absolute; top: 26%; left: 50%; transform: translateX(-50%); font-size: 40px; font-weight: 800; letter-spacing: 8px; color: #7df3ff; text-shadow: 0 0 18px rgba(60, 200, 255, .75); opacity: 0; transition: opacity .25s; white-space: nowrap; }
+    #wave-banner.show { opacity: 1; }
+    #intermission { position: absolute; top: 36%; left: 50%; transform: translateX(-50%); font-size: 18px; letter-spacing: 4px; color: #9fc3d5; text-shadow: 0 0 8px rgba(0,0,0,.8); }
+
+    #damage-flash { position: absolute; inset: 0; opacity: 0; background: radial-gradient(ellipse at center, rgba(255,0,0,0) 42%, rgba(255, 30, 30, .55) 100%); }
+    #damage-flash.on { animation: dmgflash .4s ease-out; }
+    @keyframes dmgflash { 0% { opacity: 1; } 100% { opacity: 0; } }
+
+    /* ---------- Overlays ---------- */
+    .overlay { position: fixed; inset: 0; z-index: 20; display: flex; align-items: center; justify-content: center; background: rgba(4, 7, 13, .78); backdrop-filter: blur(6px); cursor: pointer; }
+    #overlay-shop { cursor: default; }
+    .panel { text-align: center; padding: 40px 60px; background: rgba(10, 18, 30, .85); border: 1px solid rgba(64, 190, 230, .4); border-radius: 12px; box-shadow: 0 0 60px rgba(20, 120, 180, .25); }
+    .panel h1 { font-size: 42px; letter-spacing: 10px; color: #7df3ff; text-shadow: 0 0 24px rgba(60, 200, 255, .6); margin-bottom: 10px; }
+    .panel .sub { color: #7d97a5; letter-spacing: 3px; margin-bottom: 24px; }
+    .panel .sub b { color: #ffd166; font-size: 20px; }
+    .panel .dead-title { color: #ff5d5d; text-shadow: 0 0 24px rgba(255, 60, 60, .5); }
+    .controls { list-style: none; display: grid; grid-template-columns: 1fr 1fr; gap: 8px 34px; margin: 0 auto 22px; width: fit-content; text-align: left; color: #9fc3d5; font-size: 14px; }
+    .controls b { display: inline-block; min-width: 52px; color: #6ff7d2; font-family: Consolas, monospace; }
+    #final-stats { font-size: 18px; color: #9fc3d5; margin-bottom: 26px; line-height: 1.9; }
+    #final-stats b { color: #6ff7d2; font-size: 24px; }
+    .overlay button { pointer-events: auto; cursor: pointer; font-size: 17px; letter-spacing: 4px; padding: 12px 42px; color: #04121a; font-weight: 700; background: linear-gradient(180deg, #6ff7d2, #2bc9a4); border: none; border-radius: 6px; box-shadow: 0 0 22px rgba(60, 220, 180, .45); transition: transform .1s, box-shadow .1s; }
+    .overlay button:hover:not(:disabled) { transform: translateY(-1px); box-shadow: 0 0 30px rgba(60, 220, 180, .7); }
+    .overlay button:disabled { cursor: not-allowed; opacity: .45; }
+
+    .sens-row { display: flex; align-items: center; gap: 12px; justify-content: center; margin-bottom: 26px; color: #9fc3d5; font-size: 14px; }
+    .sens-row input[type="range"] { width: 200px; accent-color: #2bc9a4; cursor: pointer; }
+    .sens-row span { min-width: 28px; color: #6ff7d2; font-weight: 700; font-variant-numeric: tabular-nums; }
+
+    /* ---------- 商店 ---------- */
+    .shop-panel { max-width: 900px; width: 92vw; padding: 32px 36px; }
+    .shop-tabs { display: flex; gap: 10px; justify-content: center; margin-bottom: 18px; }
+    .shop-tabs .tab-btn { cursor: pointer; font-size: 14px; letter-spacing: 3px; padding: 8px 26px; color: #9fc3d5; font-weight: 400; background: rgba(14, 24, 38, .9); border: 1px solid rgba(64, 190, 230, .35); border-radius: 6px; box-shadow: none; }
+    .shop-tabs .tab-btn:hover { transform: none; box-shadow: none; border-color: rgba(111, 247, 210, .6); }
+    .shop-tabs .tab-btn.active { color: #04121a; font-weight: 700; background: linear-gradient(180deg, #6ff7d2, #2bc9a4); border-color: transparent; }
+    #shop-grid { display: flex; flex-wrap: wrap; gap: 14px; justify-content: center; margin-bottom: 14px; }
+    .shop-card { width: 240px; text-align: left; background: rgba(14, 24, 38, .9); border: 1px solid rgba(64, 190, 230, .3); border-radius: 8px; padding: 16px; display: flex; flex-direction: column; gap: 8px; }
+    .shop-card.equipped { border-color: rgba(111, 247, 210, .8); box-shadow: 0 0 16px rgba(60, 220, 180, .25); }
+    .shop-card h3 { font-size: 18px; letter-spacing: 2px; }
+    .shop-desc { font-size: 12px; color: #7d97a5; min-height: 34px; line-height: 1.5; }
+    .shop-stats { list-style: none; font-size: 12px; color: #9fc3d5; display: grid; grid-template-columns: 1fr 1fr; gap: 4px 10px; }
+    .shop-stats b { color: #cfe7ef; }
+    .shop-price { font-size: 13px; color: #ffd166; font-weight: 700; }
+    .shop-card button { width: 100%; font-size: 14px; letter-spacing: 2px; padding: 9px 0; }
+    #shop-message { min-height: 22px; font-size: 14px; color: #ff8d7a; letter-spacing: 2px; margin-bottom: 10px; }
+
+    #lock-hint { position: fixed; bottom: 90px; left: 50%; transform: translateX(-50%); z-index: 30; background: rgba(60, 20, 10, .9); border: 1px solid rgba(255, 120, 80, .6); color: #ffb59d; padding: 8px 20px; border-radius: 6px; font-size: 14px; letter-spacing: 1px; }
+  </style>
+</head>
+<body>
+  <div id="app"></div>
+
+  <div id="hud" class="hidden">
+    <div id="crosshair">
+      <span class="ch ch-t"></span><span class="ch ch-b"></span>
+      <span class="ch ch-l"></span><span class="ch ch-r"></span>
+      <span class="ch-dot"></span>
+    </div>
+    <div id="hitmarker"><span class="hm-1"></span><span class="hm-2"></span><span class="hm-3"></span><span class="hm-4"></span></div>
+    <div id="top-bar">
+      <div class="pill">得分<b id="score">0</b></div>
+      <div class="pill credits">积分<b id="credits">0</b></div>
+      <div class="pill">波次<b id="wave">0</b></div>
+      <div class="pill">剩余敌人<b id="enemies-left">0</b></div>
+      <div class="pill">武器<b id="weapon-name">突击步枪</b></div>
+    </div>
+    <div id="boss-bar" class="hidden">
+      <div class="boss-label">BOSS</div>
+      <div id="boss-track"><div id="boss-fill"></div></div>
+    </div>
+    <div id="combo" class="hidden"></div>
+    <div id="wave-banner"></div>
+    <div id="intermission"></div>
+    <div id="radar-wrap"><canvas id="radar" width="140" height="140"></canvas></div>
+    <div id="bottom-bar">
+      <div id="health-wrap"><div id="health-bar"></div><span id="health-text">100</span></div>
+      <div id="ammo-wrap">
+        <span id="ammo">30</span><span class="ammo-sep" id="ammo-sep">/ 30</span>
+        <span id="reload-hint" class="hidden">换弹中…</span>
+      </div>
+    </div>
+    <div id="shop-hint">按 B 打开武器商店</div>
+    <div id="damage-flash"></div>
+  </div>
+
+  <div id="overlay-start" class="overlay">
+    <div class="panel">
+      <h1>星际训练场</h1>
+      <p class="sub">第一人称射击 · 波次生存</p>
+      <ul class="controls">
+        <li><b>WASD</b>移动</li>
+        <li><b>鼠标</b>视角</li>
+        <li><b>Shift</b>冲刺</li>
+        <li><b>空格</b>跳跃</li>
+        <li><b>左键</b>射击</li>
+        <li><b>R</b>换弹</li>
+        <li><b>双击WASD</b>闪避冲刺</li>
+        <li><b>B</b>武器商店</li>
+        <li><b>Esc</b>暂停</li>
+      </ul>
+      <div class="sens-row">
+        <label for="sens-start">鼠标灵敏度</label>
+        <input type="range" id="sens-start" min="5" max="40" step="1" value="22" />
+        <span id="sens-start-val">22</span>
+      </div>
+      <button id="btn-start">开始游戏</button>
+    </div>
+  </div>
+
+  <div id="overlay-pause" class="overlay hidden">
+    <div class="panel">
+      <h1>已暂停</h1>
+      <p class="sub">点击任意位置继续</p>
+      <div class="sens-row">
+        <label for="sens-pause">鼠标灵敏度</label>
+        <input type="range" id="sens-pause" min="5" max="40" step="1" value="22" />
+        <span id="sens-pause-val">22</span>
+      </div>
+      <button id="btn-resume">继续游戏</button>
+    </div>
+  </div>
+
+  <div id="overlay-dead" class="overlay hidden">
+    <div class="panel">
+      <h1 class="dead-title">任务失败</h1>
+      <p id="final-stats"></p>
+      <button id="btn-restart">重新开始</button>
+    </div>
+  </div>
+
+  <div id="overlay-shop" class="overlay hidden">
+    <div class="panel shop-panel">
+      <h1>武器商店</h1>
+      <p class="sub">可用积分 <b id="shop-credits">0</b></p>
+      <div class="shop-tabs">
+        <button class="tab-btn active" id="tab-weapons">武器</button>
+        <button class="tab-btn" id="tab-upgrades">强化</button>
+      </div>
+      <div id="shop-grid"></div>
+      <p id="shop-message"></p>
+      <button id="btn-shop-close">返回战斗 (B)</button>
+    </div>
+  </div>
+
+  <div id="lock-hint" class="hidden"></div>
+
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

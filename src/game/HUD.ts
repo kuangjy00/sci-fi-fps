@@ -1,0 +1,432 @@
+import { WEAPON_DEFS } from './Weapons';
+import { EnemyKind } from './Enemy';
+import { RadarBlip, DropPos } from './EnemyManager';
+import { RADAR_RANGE } from './constants';
+
+export type OverlayName = 'start' | 'pause' | 'dead' | 'shop' | 'none';
+export type ShopTab = 'weapons' | 'upgrades';
+
+export interface HudData {
+  hp: number;
+  maxHp: number;
+  ammo: number;
+  magSize: number;
+  score: number;
+  credits: number;
+  wave: number;
+  enemiesLeft: number;
+  weaponName: string;
+  reloading: boolean;
+  intermission: string | null;
+}
+
+export interface ShopUpgradeView {
+  id: string;
+  name: string;
+  desc: string;
+  level: number;
+  maxLevel: number;
+  cost: number | null; // null = 已满级
+}
+
+export interface ShopData {
+  credits: number;
+  owned: Set<string>;
+  equippedId: string;
+  upgrades: ShopUpgradeView[];
+}
+
+export interface HudCallbacks {
+  onStart: () => void;
+  onRestart: () => void;
+  onResume: () => void;
+  onShopClose: () => void;
+  onBuy: (id: string) => void;
+  onEquip: (id: string) => void;
+  onUpgrade: (id: string) => void;
+  onSensitivity: (displayValue: number) => void;
+  onShopTab: () => void;
+}
+
+const RADAR_COLORS: Record<EnemyKind, string> = {
+  grunt: '#ff5d5d',
+  scout: '#ffd166',
+  tank: '#ff8c42',
+  kamikaze: '#6dff5e',
+  boss: '#b46bff',
+};
+
+export class Hud {
+  private hudRoot = document.getElementById('hud') as HTMLElement;
+  private healthBar = document.getElementById('health-bar') as HTMLElement;
+  private healthText = document.getElementById('health-text') as HTMLElement;
+  private ammoEl = document.getElementById('ammo') as HTMLElement;
+  private ammoSep = document.getElementById('ammo-sep') as HTMLElement;
+  private reloadHint = document.getElementById('reload-hint') as HTMLElement;
+  private scoreEl = document.getElementById('score') as HTMLElement;
+  private creditsEl = document.getElementById('credits') as HTMLElement;
+  private weaponNameEl = document.getElementById('weapon-name') as HTMLElement;
+  private waveEl = document.getElementById('wave') as HTMLElement;
+  private enemiesLeftEl = document.getElementById(
+    'enemies-left'
+  ) as HTMLElement;
+  private bannerEl = document.getElementById('wave-banner') as HTMLElement;
+  private intermissionEl = document.getElementById(
+    'intermission'
+  ) as HTMLElement;
+  private damageFlashEl = document.getElementById(
+    'damage-flash'
+  ) as HTMLElement;
+  private hitmarkerEl = document.getElementById('hitmarker') as HTMLElement;
+  private comboEl = document.getElementById('combo') as HTMLElement;
+  private bossBarEl = document.getElementById('boss-bar') as HTMLElement;
+  private bossFillEl = document.getElementById('boss-fill') as HTMLElement;
+
+  private radarCtx = (document.getElementById('radar') as HTMLCanvasElement).getContext('2d')!;
+
+  private overlays: Record<'start' | 'pause' | 'dead' | 'shop', HTMLElement> =
+    {
+      start: document.getElementById('overlay-start') as HTMLElement,
+      pause: document.getElementById('overlay-pause') as HTMLElement,
+      dead: document.getElementById('overlay-dead') as HTMLElement,
+      shop: document.getElementById('overlay-shop') as HTMLElement,
+    };
+
+  private finalStats = document.getElementById('final-stats') as HTMLElement;
+  private lockHintEl = document.getElementById('lock-hint') as HTMLElement;
+
+  private shopCredits = document.getElementById('shop-credits') as HTMLElement;
+  private shopGrid = document.getElementById('shop-grid') as HTMLElement;
+  private shopMessageEl = document.getElementById(
+    'shop-message'
+  ) as HTMLElement;
+  private tabWeapons = document.getElementById('tab-weapons') as HTMLElement;
+  private tabUpgrades = document.getElementById('tab-upgrades') as HTMLElement;
+
+  private sensStart = document.getElementById('sens-start') as HTMLInputElement;
+  private sensPause = document.getElementById('sens-pause') as HTMLInputElement;
+  private sensStartVal = document.getElementById(
+    'sens-start-val'
+  ) as HTMLElement;
+  private sensPauseVal = document.getElementById(
+    'sens-pause-val'
+  ) as HTMLElement;
+
+  private bannerTimeout = 0;
+  private hintTimeout = 0;
+  private shopMsgTimeout = 0;
+  private shopTab: ShopTab = 'weapons';
+  private shopData: ShopData | null = null;
+
+  constructor(callbacks: HudCallbacks) {
+    (document.getElementById('btn-start') as HTMLElement).addEventListener(
+      'click',
+      (e) => {
+        e.stopPropagation();
+        callbacks.onStart();
+      }
+    );
+    (document.getElementById('btn-restart') as HTMLElement).addEventListener(
+      'click',
+      (e) => {
+        e.stopPropagation();
+        callbacks.onRestart();
+      }
+    );
+    (document.getElementById('btn-resume') as HTMLElement).addEventListener(
+      'click',
+      (e) => {
+        e.stopPropagation();
+        callbacks.onResume();
+      }
+    );
+    (document.getElementById('btn-shop-close') as HTMLElement).addEventListener(
+      'click',
+      (e) => {
+        e.stopPropagation();
+        callbacks.onShopClose();
+      }
+    );
+
+    // 暂停界面点击任意位置继续(滑块区域除外)
+    this.overlays.pause.addEventListener('click', (e) => {
+      if ((e.target as HTMLElement).closest('.sens-row')) return;
+      callbacks.onResume();
+    });
+
+    // 商店页签
+    this.tabWeapons.addEventListener('click', () => {
+      this.shopTab = 'weapons';
+      callbacks.onShopTab();
+      this.renderCurrentTab();
+    });
+    this.tabUpgrades.addEventListener('click', () => {
+      this.shopTab = 'upgrades';
+      callbacks.onShopTab();
+      this.renderCurrentTab();
+    });
+
+    // 商店按钮事件委托
+    this.shopGrid.addEventListener('click', (e) => {
+      const btn = (e.target as HTMLElement).closest(
+        'button[data-action]'
+      ) as HTMLButtonElement | null;
+      if (!btn || btn.disabled) return;
+      const id = btn.dataset.id;
+      if (!id) return;
+      if (btn.dataset.action === 'buy') callbacks.onBuy(id);
+      else if (btn.dataset.action === 'equip') callbacks.onEquip(id);
+      else if (btn.dataset.action === 'upgrade') callbacks.onUpgrade(id);
+    });
+
+    const sensHandler = (slider: HTMLInputElement): void => {
+      callbacks.onSensitivity(Number(slider.value));
+    };
+    this.sensStart.addEventListener('input', () => sensHandler(this.sensStart));
+    this.sensPause.addEventListener('input', () => sensHandler(this.sensPause));
+  }
+
+  setOverlay(name: OverlayName): void {
+    for (const key of Object.keys(this.overlays) as (keyof typeof this.overlays)[]) {
+      this.overlays[key].classList.toggle('hidden', key !== name);
+    }
+  }
+
+  setShowHud(visible: boolean): void {
+    this.hudRoot.classList.toggle('hidden', !visible);
+  }
+
+  update(d: HudData): void {
+    const hpPct = Math.max(0, (d.hp / d.maxHp) * 100);
+    this.healthBar.style.width = `${hpPct}%`;
+    this.healthBar.classList.toggle('low', hpPct <= 35);
+    this.healthText.textContent = String(Math.ceil(d.hp));
+
+    this.ammoEl.textContent = String(d.ammo);
+    this.ammoEl.classList.toggle('low', d.ammo <= 5);
+    this.ammoSep.textContent = `/ ${d.magSize}`;
+    this.reloadHint.classList.toggle('hidden', !d.reloading);
+
+    this.scoreEl.textContent = String(d.score);
+    this.creditsEl.textContent = String(d.credits);
+    this.weaponNameEl.textContent = d.weaponName;
+    this.waveEl.textContent = String(d.wave);
+    this.enemiesLeftEl.textContent = String(d.enemiesLeft);
+
+    this.intermissionEl.textContent = d.intermission ?? '';
+  }
+
+  waveBanner(text: string): void {
+    this.bannerEl.textContent = text;
+    this.bannerEl.classList.add('show');
+    window.clearTimeout(this.bannerTimeout);
+    this.bannerTimeout = window.setTimeout(() => {
+      this.bannerEl.classList.remove('show');
+    }, 2200);
+  }
+
+  damageFlash(): void {
+    this.damageFlashEl.classList.remove('on');
+    void this.damageFlashEl.offsetWidth;
+    this.damageFlashEl.classList.add('on');
+  }
+
+  hitMarker(): void {
+    this.hitmarkerEl.classList.remove('on');
+    void this.hitmarkerEl.offsetWidth;
+    this.hitmarkerEl.classList.add('on');
+  }
+
+  setCombo(streak: number | null, mult: number): void {
+    if (streak === null || streak < 2) {
+      this.comboEl.classList.add('hidden');
+      return;
+    }
+    this.comboEl.classList.remove('hidden');
+    this.comboEl.textContent = `连杀 ×${streak} · 积分 ×${mult.toFixed(1)}`;
+  }
+
+  setBoss(hp: number | null, maxHp: number): void {
+    if (hp === null) {
+      this.bossBarEl.classList.add('hidden');
+      return;
+    }
+    this.bossBarEl.classList.remove('hidden');
+    this.bossFillEl.style.width = `${Math.max(0, (hp / maxHp) * 100)}%`;
+  }
+
+  drawRadar(
+    playerX: number,
+    playerZ: number,
+    yaw: number,
+    blips: RadarBlip[],
+    drops: DropPos[]
+  ): void {
+    const ctx = this.radarCtx;
+    const size = 140;
+    const c = size / 2;
+    const R = 56;
+
+    ctx.clearRect(0, 0, size, size);
+
+    ctx.beginPath();
+    ctx.arc(c, c, R + 10, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(8, 16, 26, 0.75)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(64, 190, 230, 0.45)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(64, 190, 230, 0.15)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(c, c, R * 0.5, 0, Math.PI * 2);
+    ctx.stroke();
+
+    const sin = Math.sin(yaw);
+    const cos = Math.cos(yaw);
+    const scale = R / RADAR_RANGE;
+
+    const plot = (wx: number, wz: number, color: string, r: number): void => {
+      const dx = wx - playerX;
+      const dz = wz - playerZ;
+      const fwd = dx * -sin + dz * -cos;
+      const rgt = dx * cos + dz * -sin;
+      let sx = rgt * scale;
+      let sy = -fwd * scale;
+      const len = Math.hypot(sx, sy);
+      if (len > R) {
+        sx = (sx / len) * R;
+        sy = (sy / len) * R;
+      }
+      ctx.beginPath();
+      ctx.arc(c + sx, c + sy, r, 0, Math.PI * 2);
+      ctx.fillStyle = color;
+      ctx.fill();
+    };
+
+    for (const d of drops) plot(d.x, d.z, '#2ee6c8', 2);
+    for (const b of blips) {
+      plot(
+        b.x,
+        b.z,
+        RADAR_COLORS[b.kind],
+        b.kind === 'boss' ? 5 : b.kind === 'tank' ? 4 : 3
+      );
+    }
+
+    // 玩家箭头
+    ctx.save();
+    ctx.translate(c, c);
+    ctx.beginPath();
+    ctx.moveTo(0, -6);
+    ctx.lineTo(4.5, 5);
+    ctx.lineTo(-4.5, 5);
+    ctx.closePath();
+    ctx.fillStyle = '#6ff7d2';
+    ctx.fill();
+    ctx.restore();
+  }
+
+  finalScore(score: number, wave: number): void {
+    this.finalStats.innerHTML =
+      `最终得分 <b>${score}</b><br>坚持到第 <b>${wave}</b> 波`;
+  }
+
+  lockHint(text: string | null): void {
+    window.clearTimeout(this.hintTimeout);
+    if (text === null) {
+      this.lockHintEl.classList.add('hidden');
+      return;
+    }
+    this.lockHintEl.textContent = text;
+    this.lockHintEl.classList.remove('hidden');
+    this.hintTimeout = window.setTimeout(() => {
+      this.lockHintEl.classList.add('hidden');
+    }, 3000);
+  }
+
+  renderShop(data: ShopData): void {
+    this.shopData = data;
+    this.renderCurrentTab();
+  }
+
+  private renderCurrentTab(): void {
+    const data = this.shopData;
+    if (!data) return;
+
+    this.tabWeapons.classList.toggle('active', this.shopTab === 'weapons');
+    this.tabUpgrades.classList.toggle('active', this.shopTab === 'upgrades');
+    this.shopCredits.textContent = String(data.credits);
+
+    if (this.shopTab === 'weapons') {
+      this.shopGrid.innerHTML = WEAPON_DEFS.map((def) => {
+        const isOwned = data.owned.has(def.id);
+        const isEquipped = def.id === data.equippedId;
+        const affordable = data.credits >= def.cost;
+        const colorHex = `#${def.color.toString(16).padStart(6, '0')}`;
+
+        let action: string;
+        if (isEquipped) {
+          action = '<button disabled>已装备</button>';
+        } else if (isOwned) {
+          action = `<button data-action="equip" data-id="${def.id}">装备</button>`;
+        } else {
+          action = `<button data-action="buy" data-id="${def.id}"${
+            affordable ? '' : ' disabled'
+          }>购买 · ${def.cost}</button>`;
+        }
+
+        return `<div class="shop-card${isEquipped ? ' equipped' : ''}">
+          <h3 style="color:${colorHex}">${def.name}</h3>
+          <p class="shop-desc">${def.desc}</p>
+          <ul class="shop-stats">
+            <li>伤害 <b>${def.damage}${def.pellets > 1 ? ' ×' + def.pellets : ''}</b></li>
+            <li>射速 <b>${(1 / def.fireInterval).toFixed(1)}/秒</b></li>
+            <li>弹匣 <b>${def.magSize}</b></li>
+            <li>换弹 <b>${def.reloadTime.toFixed(1)}秒</b></li>
+          </ul>
+          ${isOwned ? '' : `<div class="shop-price">价格 ${def.cost}</div>`}
+          ${action}
+        </div>`;
+      }).join('');
+    } else {
+      this.shopGrid.innerHTML = data.upgrades
+        .map((u) => {
+          const affordable = u.cost !== null && data.credits >= u.cost;
+          const action =
+            u.cost === null
+              ? '<button disabled>已满级</button>'
+              : `<button data-action="upgrade" data-id="${u.id}"${
+                  affordable ? '' : ' disabled'
+                }>升级 · ${u.cost}</button>`;
+          return `<div class="shop-card">
+            <h3 style="color:#7df3ff">${u.name}</h3>
+            <p class="shop-desc">${u.desc}</p>
+            <div class="shop-price">等级 ${u.level}/${u.maxLevel}</div>
+            ${action}
+          </div>`;
+        })
+        .join('');
+    }
+  }
+
+  shopMessage(text: string | null): void {
+    window.clearTimeout(this.shopMsgTimeout);
+    if (text === null) {
+      this.shopMessageEl.textContent = '';
+      return;
+    }
+    this.shopMessageEl.textContent = text;
+    this.shopMsgTimeout = window.setTimeout(() => {
+      this.shopMessageEl.textContent = '';
+    }, 2500);
+  }
+
+  setSensitivity(displayValue: number): void {
+    this.sensStart.value = String(displayValue);
+    this.sensPause.value = String(displayValue);
+    this.sensStartVal.textContent = String(displayValue);
+    this.sensPauseVal.textContent = String(displayValue);
+  }
+}
