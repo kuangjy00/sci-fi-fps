@@ -70,9 +70,10 @@
     @keyframes dmgflash { 0% { opacity: 1; } 100% { opacity: 0; } }
 
     /* ---------- Overlays ---------- */
-    .overlay { position: fixed; inset: 0; z-index: 20; display: flex; align-items: center; justify-content: center; background: rgba(4, 7, 13, .78); backdrop-filter: blur(6px); cursor: pointer; }
+    .overlay { position: fixed; inset: 0; z-index: 20; display: flex; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; padding: 14px; background: rgba(4, 7, 13, .78); backdrop-filter: blur(6px); cursor: pointer; }
     #overlay-shop { cursor: default; }
-    .panel { text-align: center; padding: 40px 60px; background: rgba(10, 18, 30, .85); border: 1px solid rgba(64, 190, 230, .4); border-radius: 12px; box-shadow: 0 0 60px rgba(20, 120, 180, .25); }
+    /* margin:auto 在 flex 容器里既有空间时居中、内容溢出时不裁切且可滚动 */
+    .panel { margin: auto; text-align: center; padding: 40px 60px; background: rgba(10, 18, 30, .85); border: 1px solid rgba(64, 190, 230, .4); border-radius: 12px; box-shadow: 0 0 60px rgba(20, 120, 180, .25); }
     .panel h1 { font-size: 42px; letter-spacing: 10px; color: #7df3ff; text-shadow: 0 0 24px rgba(60, 200, 255, .6); margin-bottom: 10px; }
     .panel .sub { color: #7d97a5; letter-spacing: 3px; margin-bottom: 24px; }
     .panel .sub b { color: #ffd166; font-size: 20px; }
@@ -181,7 +182,7 @@
     body.touch .panel h1 { font-size: 26px; letter-spacing: 5px; }
     body.touch .controls { font-size: 12px; gap: 6px 16px; }
     body.touch .shop-panel { padding: 18px 12px; }
-    body.touch .shop-card { width: 100%; }
+    body.touch .shop-card { width: min(100%, 300px); }
   </style>
 </head>
 <body>

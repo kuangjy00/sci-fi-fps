@@ -99,8 +99,14 @@ export class Game {
     this.enemies = new EnemyManager(this.scene, this.effects);
 
     this.hud = new Hud({
-      onStart: () => this.requestLock(),
-      onRestart: () => this.requestLock(),
+      onStart: () => {
+        this.enterFullscreen();
+        this.requestLock();
+      },
+      onRestart: () => {
+        this.enterFullscreen();
+        this.requestLock();
+      },
       onResume: () => this.requestLock(),
       onShopClose: () => this.closeShop(),
       onBuy: (id) => this.buyWeapon(id),
@@ -188,6 +194,21 @@ export class Game {
     } catch {
       this.hud.lockHint('指针锁定失败,请再试一次');
     }
+  }
+
+  /** 触屏设备开局进入全屏并尝试锁定横屏,去掉浏览器地址栏占的空间。 */
+  private enterFullscreen(): void {
+    if (!this.isTouch || document.fullscreenElement) return;
+    const el = document.documentElement;
+    if (!el.requestFullscreen) return;
+    el.requestFullscreen()
+      .then(() => {
+        const so = screen.orientation as unknown as {
+          lock?: (orientation: string) => Promise<void>;
+        };
+        so.lock?.('landscape')?.catch(() => {});
+      })
+      .catch(() => {});
   }
 
   /** 锁定成功(或触屏等效操作)后的状态推进。 */
