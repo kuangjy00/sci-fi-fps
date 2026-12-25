@@ -110,6 +110,30 @@ export class AudioSystem {
     this.tone({ type: 'square', from: 520, to: 320, dur: 0.06, vol: 0.16 });
   }
 
+  /** M1:爆头命中的清脆高频提示音,与普通命中区分。 */
+  headshotPing(): void {
+    this.tone({ type: 'sine', from: 1400, to: 1900, dur: 0.07, vol: 0.2 });
+    this.tone({ type: 'sine', from: 2100, to: 2600, dur: 0.05, vol: 0.12, delay: 0.03 });
+  }
+
+  /** M1:连杀档位播报音,tier 越大音越高、层数越多。 */
+  comboTier(tier: number): void {
+    const base = 440 * Math.pow(1.12, Math.min(tier, 8));
+    this.tone({ type: 'square', from: base, to: base, dur: 0.07, vol: 0.16 });
+    this.tone({ type: 'square', from: base * 1.25, to: base * 1.25, dur: 0.07, vol: 0.16, delay: 0.07 });
+    if (tier >= 3) {
+      this.tone({ type: 'square', from: base * 1.5, to: base * 1.5, dur: 0.12, vol: 0.18, delay: 0.14 });
+    }
+    if (tier >= 5) {
+      this.tone({ type: 'sawtooth', from: base * 2, to: base * 2, dur: 0.16, vol: 0.12, delay: 0.2 });
+    }
+  }
+
+  /** M1:冲刺冷却完毕的轻提示。 */
+  dashReady(): void {
+    this.tone({ type: 'sine', from: 700, to: 1000, dur: 0.06, vol: 0.1 });
+  }
+
   enemyDeath(): void {
     this.noise({ dur: 0.35, vol: 0.5, filter: 'lowpass', from: 2200, to: 100 });
     this.tone({ type: 'sine', from: 200, to: 40, dur: 0.3, vol: 0.35 });

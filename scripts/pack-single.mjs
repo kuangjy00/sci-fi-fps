@@ -4,7 +4,8 @@ import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const html = readFileSync(resolve(root, 'dist/index.html'), 'utf8');
-const jsName = html.match(/src="(\/assets\/[^"]+\.js)"/)[1];
+// 兼容 --base=./ 产物的 ./assets/ 与 /assets/ 两种写法
+const jsName = html.match(/src="(\.?\/assets\/[^"]+\.js)"/)[1].replace(/^\./, '');
 const js = readFileSync(resolve(root, 'dist' + jsName), 'utf8');
 
 // 去掉外壳标签，产物是 body-only 片段（发布时会自动补全 html/head/body）

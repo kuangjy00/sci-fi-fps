@@ -35,6 +35,7 @@ export class Weapon {
 
   private muzzle: THREE.Object3D;
   private flash: THREE.Mesh;
+  private flashMat: THREE.MeshBasicMaterial;
   private flashLight: THREE.PointLight;
   private cellMat: THREE.MeshBasicMaterial;
   private bodyMesh: THREE.Mesh;
@@ -103,18 +104,18 @@ export class Weapon {
     this.gun.add(this.muzzle);
 
     const flashGeo = new THREE.IcosahedronGeometry(0.08, 0);
-    const flashMat = new THREE.MeshBasicMaterial({
+    this.flashMat = new THREE.MeshBasicMaterial({
       color: 0xffe0a0,
       transparent: true,
       opacity: 0.95,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
-    this.flash = new THREE.Mesh(flashGeo, flashMat);
+    this.flash = new THREE.Mesh(flashGeo, this.flashMat);
     this.flash.position.copy(this.muzzle.position);
     this.flash.visible = false;
     this.gun.add(this.flash);
-    this.disposables.push(flashGeo, flashMat);
+    this.disposables.push(flashGeo, this.flashMat);
 
     this.flashLight = new THREE.PointLight(0xffcc88, 0, 12, 2);
     this.flashLight.position.copy(this.muzzle.position);
@@ -320,13 +321,53 @@ export class Weapon {
       Math.random() * Math.PI,
       0
     );
-    this.flash.scale.setScalar(0.8 + Math.random() * 0.6);
-    this.flashLight.intensity = 8;
+    // M1:枪口焰按武器放大,颜色向武器能量色偏移
+    const flashScale =
+      this.def.id === 'shotgun'
+        ? 1.7
+        : this.def.id === 'sniper'
+          ? 1.8
+          : this.def.id === 'smg'
+            ? 0.75
+            : this.def.id === 'plasma'
+              ? 1.25
+              : 1.05;
+    this.flash.scale.setScalar(
+      (0.8 + Math.random() * 0.6) * flashScale
+    );
+    this.flashMat.color
+      .setHex(this.def.color)
+      .lerp(new THREE.Color(0xffe9c0), 0.45);
+    this.flashLight.intensity = 8 + flashScale * 4;
     this.audio.shoot(this.def.id);
 
     camera.updateMatrixWorld();
     const camPos = camera.getWorldPosition(new THREE.Vector3());
     const muzzleWorld = this.muzzle.getWorldPosition(new THREE.Vector3());
+
+    // M1:曳光参数按武器区分(颜色/粗细/存续)
+    const tracerColor = this.def.color;
+    const tracerRadius =
+      this.def.id === 'plasma' ? 0.026 : this.def.id === 'sniper' ? 0.014 : 0.02;
+    const tracerLife = this.def.id === 'sniper' ? 0.11 : 0.085;
+
+    // M1:步枪类武器抛壳 — 枪身右下侧抛出,不经过视野中心
+    if (
+      this.def.id === 'rifle' ||
+      this.def.id === 'smg' ||
+      this.def.id === 'sniper'
+    ) {
+      const fwd = camera.getWorldDirection(new THREE.Vector3());
+      const right = new THREE.Vector3()
+        .crossVectors(fwd, camera.up)
+        .normalize();
+      const eject = camPos
+        .clone()
+        .addScaledVector(right, 0.42)
+        .addScaledVector(fwd, 0.18);
+      eject.y -= 0.3;
+      this.effects.addShell(eject, right.x, right.z);
+    }
 
     const hits: HitInfo[] = [];
     const baseSpread =
@@ -375,7 +416,13 @@ export class Weapon {
         if (++pierced >= pierce) break;
       }
 
-      this.effects.addTracer(muzzleWorld, endPoint);
+      this.effects.addTracer(
+        muzzleWorld,
+        endPoint,
+        tracerColor,
+        tracerRadius,
+        tracerLife
+      );
     }
 
     return hits;

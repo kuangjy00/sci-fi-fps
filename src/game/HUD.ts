@@ -43,7 +43,13 @@ export interface HudData {
   shieldActive: boolean;
   overloadActive: boolean;
   infiniteAmmo: boolean;
+  /** M1:冲刺冷却剩余比例(0=就绪)。 */
+  dashFrac: number;
+  /** M1:连杀窗口剩余比例(无连杀时为 0)。 */
+  comboFrac: number;
 }
+
+export type HitMarkerKind = 'hit' | 'crit' | 'kill';
 
 export interface ShopUpgradeView {
   id: string;
@@ -123,6 +129,16 @@ export class Hud {
   ) as HTMLElement;
   private hitmarkerEl = document.getElementById('hitmarker') as HTMLElement;
   private comboEl = document.getElementById('combo') as HTMLElement;
+  private comboBarEl = document.getElementById('combo-bar') as HTMLElement;
+  private comboBarFillEl = document.getElementById(
+    'combo-bar-fill'
+  ) as HTMLElement;
+  private comboCalloutEl = document.getElementById(
+    'combo-callout'
+  ) as HTMLElement;
+  private dashFillEl = document.getElementById('dash-fill') as HTMLElement;
+  private dashMeterEl = document.getElementById('dash-meter') as HTMLElement;
+  private tcDashEl = document.getElementById('tc-dash') as HTMLElement;
   private bossBarEl = document.getElementById('boss-bar') as HTMLElement;
   private bossFillEl = document.getElementById('boss-fill') as HTMLElement;
 
@@ -329,6 +345,12 @@ export class Hud {
 
     this.intermissionEl.textContent = d.intermission ?? '';
 
+    // M1:冲刺冷却 + 连杀窗口倒计时
+    this.setDash(d.dashFrac);
+    if (d.comboFrac > 0) {
+      this.comboBarFillEl.style.width = `${Math.round(d.comboFrac * 100)}%`;
+    }
+
     for (const slot of this.itemSlots) {
       const id = slot.dataset.item as ItemId;
       const count = d.items[id] ?? 0;
@@ -355,18 +377,49 @@ export class Hud {
     this.damageFlashEl.classList.add('on');
   }
 
-  hitMarker(): void {
-    this.hitmarkerEl.classList.remove('on');
+  /** M1:准星命中标记分级 — 普通命中/爆头/击杀。 */
+  hitMarker(kind: HitMarkerKind = 'hit'): void {
+    this.hitmarkerEl.classList.remove('on', 'crit', 'kill');
     void this.hitmarkerEl.offsetWidth;
+    if (kind === 'crit') this.hitmarkerEl.classList.add('crit');
+    if (kind === 'kill') this.hitmarkerEl.classList.add('kill');
     this.hitmarkerEl.classList.add('on');
+  }
+
+  private comboCalloutTimeout = 0;
+
+  /** M1:连杀档位大字播报(双杀/三连杀/五连杀…)。 */
+  comboCallout(label: string, streak: number): void {
+    this.comboCalloutEl.textContent = `${label} ×${streak}`;
+    this.comboCalloutEl.classList.remove('show');
+    void this.comboCalloutEl.offsetWidth;
+    this.comboCalloutEl.classList.add('show');
+    window.clearTimeout(this.comboCalloutTimeout);
+    this.comboCalloutTimeout = window.setTimeout(() => {
+      this.comboCalloutEl.classList.remove('show');
+    }, 1300);
+  }
+
+  /** M1:冲刺冷却指示 — 桌面进度条 + 触屏按钮环形冷却。 */
+  setDash(frac: number): void {
+    this.dashFillEl.style.width = `${Math.round((1 - frac) * 100)}%`;
+    this.dashMeterEl.classList.toggle('charging', frac > 0);
+    this.tcDashEl.style.background =
+      frac > 0
+        ? `conic-gradient(rgba(111, 247, 210, .38) ${Math.round(
+            (1 - frac) * 360
+          )}deg, rgba(8, 16, 26, .55) 0deg)`
+        : '';
   }
 
   setCombo(streak: number | null, mult: number): void {
     if (streak === null || streak < 2) {
       this.comboEl.classList.add('hidden');
+      this.comboBarEl.classList.add('hidden');
       return;
     }
     this.comboEl.classList.remove('hidden');
+    this.comboBarEl.classList.remove('hidden');
     this.comboEl.textContent = `连杀 ×${streak} · 积分 ×${mult.toFixed(1)}`;
   }
 

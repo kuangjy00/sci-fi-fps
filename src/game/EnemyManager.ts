@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { Enemy, EnemyCallbacks, EnemyKind, EnemyStats } from './Enemy';
+import { Enemy, EnemyCallbacks, EnemyKind, EnemyStats, ENEMY_GLOW } from './Enemy';
 import { Effects } from './Effects';
 import { Arena } from './Arena';
 import { ARENA_HALF, WALL_HEIGHT } from './constants';
@@ -240,6 +240,15 @@ export class EnemyManager {
     const stats = enemy.stats;
 
     this.effects.addDebris(pos, 0xff7744, kind === 'boss' ? 26 : 12);
+    // M1:按敌人发光色的能量爆散 + 地面冲击环,击杀反馈更有辨识度
+    const glow = ENEMY_GLOW[kind];
+    const burstPos = new THREE.Vector3(pos.x, 1.0 * enemy.stats.scale, pos.z);
+    this.effects.addEnergyBurst(
+      burstPos,
+      glow,
+      kind === 'boss' ? 24 : kind === 'tank' ? 16 : 12
+    );
+    this.effects.addRing(pos, glow, kind === 'boss' ? 4 : kind === 'tank' ? 2.6 : 1.8);
     this.removeEnemy(enemy);
     this.maybeDrop(pos, kind);
     this.onEnemyKilled(kind, this.wave, pos);

@@ -27,6 +27,7 @@ export class Player {
   private grounded = true;
   private dashTime = 0;
   private dashCooldown = 0;
+  private dashIFrames = 0;
   private dashDirX = 0;
   private dashDirZ = 0;
 
@@ -36,6 +37,16 @@ export class Player {
 
   get isDashing(): boolean {
     return this.dashTime > 0;
+  }
+
+  /** 冲刺无敌帧:期间免疫所有敌方伤害。 */
+  get isInvulnerable(): boolean {
+    return this.dashIFrames > 0;
+  }
+
+  /** 冲刺剩余冷却比例(0=就绪,1=刚用完)。 */
+  get dashCooldownFrac(): number {
+    return Math.min(1, this.dashCooldown / (DASH.cooldown * this.dashCdMul));
   }
 
   reset(): void {
@@ -56,6 +67,7 @@ export class Player {
     this.dashCdMul = 1;
     this.dashTime = 0;
     this.dashCooldown = 0;
+    this.dashIFrames = 0;
   }
 
   jump(): boolean {
@@ -76,8 +88,14 @@ export class Player {
     this.dashDirX = wx / len;
     this.dashDirZ = wz / len;
     this.dashTime = DASH.duration;
+    this.dashIFrames = DASH.iFrames;
     this.dashCooldown = DASH.cooldown * this.dashCdMul;
     return true;
+  }
+
+  /** 冲刺方向(单位向量),供特效拖尾使用。 */
+  get dashDir(): { x: number; z: number } {
+    return { x: this.dashDirX, z: this.dashDirZ };
   }
 
   addShake(): void {
@@ -130,6 +148,7 @@ export class Player {
 
     // 冲刺闪避优先于常规移动
     this.dashCooldown = Math.max(0, this.dashCooldown - dt);
+    this.dashIFrames = Math.max(0, this.dashIFrames - dt);
     if (this.dashTime > 0) {
       this.dashTime -= dt;
       const step = DASH.speed * dt;

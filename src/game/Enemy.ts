@@ -35,7 +35,8 @@ export interface EnemyCallbacks {
   enrage: (enemy: Enemy) => void;
 }
 
-const KIND_GLOW: Record<EnemyKind, number> = {
+/** M1:各敌人类型的发光色(死亡爆散粒子复用)。 */
+export const ENEMY_GLOW: Record<EnemyKind, number> = {
   grunt: 0xff3344,
   scout: 0xffd166,
   tank: 0xff8c42,
@@ -92,7 +93,7 @@ export class Enemy {
         metalness: 0.85,
       })
     );
-    this.glowMat = track(new THREE.MeshBasicMaterial({ color: KIND_GLOW[stats.kind] }));
+    this.glowMat = track(new THREE.MeshBasicMaterial({ color: ENEMY_GLOW[stats.kind] }));
 
     const bodyGeo = track(new THREE.BoxGeometry(0.7, 0.8, 0.45));
     const body = new THREE.Mesh(bodyGeo, this.bodyMat);

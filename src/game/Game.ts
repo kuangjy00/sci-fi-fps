@@ -1,4 +1,8 @@
 import * as THREE from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { buildArena, Arena, ARENA_LAYOUT_NAMES } from './Arena';
 import { Player } from './Player';
 import { Weapon } from './Weapon';
@@ -30,6 +34,7 @@ import {
   MAX_PITCH,
   DASH,
   COMBO,
+  COMBO_TIERS,
   BASE_FOV,
 } from './constants';
 
@@ -94,8 +99,17 @@ export class Game {
 
   private streak = 0;
   private comboTimer = 0;
+  private comboWindow: number = COMBO.window;
   private lastTapCode = '';
   private lastTapTime = 0;
+  /** M1:每次冲刺只播报一次「闪避」。 */
+  private dodgeShown = false;
+  /** M1:上一帧冲刺冷却比例,用于检测冷却完毕。 */
+  private prevDashFrac = 0;
+  /** M1:主菜单/结算的背景运镜计时。 */
+  private menuTime = 0;
+  /** M1:桌面 Bloom 后处理(手机低配路径为 null)。 */
+  private composer: EffectComposer | null = null;
 
   private keys = new Set<string>();
   private firing = false;
@@ -108,20 +122,40 @@ export class Game {
   constructor(container: HTMLElement) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true });
     this.renderer.setSize(window.innerWidth, window.innerHeight);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    // M1:手机画质降级路径 — 触屏设备限制 DPR 到 1.5
+    this.renderer.setPixelRatio(
+      Math.min(window.devicePixelRatio, this.isTouch ? 1.5 : 2)
+    );
     container.appendChild(this.renderer.domElement);
 
     this.camera = new THREE.PerspectiveCamera(
       BASE_FOV,
       window.innerWidth / window.innerHeight,
       0.05,
-      200
+      300
     );
     this.camera.rotation.order = 'YXZ';
     this.scene.add(this.camera);
 
     this.arena = buildArena(this.scene);
     this.effects = new Effects(this.scene);
+    // M1:手机粒子减半,桌面保持完整特效
+    if (this.isTouch) this.effects.particleMul = 0.5;
+
+    // M1:桌面专属 Bloom 后处理;手机直接走 renderer 低配路径
+    if (!this.isTouch) {
+      this.composer = new EffectComposer(this.renderer);
+      this.composer.addPass(new RenderPass(this.scene, this.camera));
+      this.composer.addPass(
+        new UnrealBloomPass(
+          new THREE.Vector2(window.innerWidth, window.innerHeight),
+          0.45,
+          0.35,
+          0.6
+        )
+      );
+      this.composer.addPass(new OutputPass());
+    }
     this.floatText = new FloatText(this.scene);
     this.weapon = new Weapon(this.camera, this.effects, this.audio);
     this.weapon.setCollidables(this.arena.collidables);
@@ -190,7 +224,7 @@ export class Game {
         onDash: () => {
           if (this.state !== 'playing') return;
           const dir = this.currentWishDir();
-          if (this.player.tryDash(dir.x, dir.z)) this.audio.dash();
+          if (this.player.tryDash(dir.x, dir.z)) this.onDashStarted(dir);
         },
         onShop: () => {
           if (this.state === 'playing') this.openShop();
@@ -590,6 +624,9 @@ export class Game {
     this.hud.setModifier(null);
     this.streak = 0;
     this.comboTimer = 0;
+    this.comboWindow = COMBO.window;
+    this.dodgeShown = false;
+    this.prevDashFrac = 0;
     this.intermissionText = null;
     this.player.reset();
     this.weapon.setDefinition(DEFAULT_WEAPON);
@@ -767,8 +804,24 @@ export class Game {
 
   // ---------------- 连杀 ----------------
 
+  /** M1:冲刺成功 — 音效 + 速度线拖尾 + 重置闪避播报。 */
+  private onDashStarted(dir: { x: number; z: number }): void {
+    this.audio.dash();
+    this.effects.addDashStreaks(this.camera.position, dir.x, dir.z);
+    this.dodgeShown = false;
+  }
+
   private comboMult(): number {
-    return 1 + Math.min(Math.max(this.streak - 1, 0), COMBO.maxStacks) * COMBO.step;
+    // M1:基础倍率 + 连杀档位加成(双杀起小幅,十连后显著)
+    let bonus = 0;
+    for (const tier of COMBO_TIERS) {
+      if (this.streak >= tier.kills) bonus = tier.bonus;
+    }
+    return (
+      1 +
+      Math.min(Math.max(this.streak - 1, 0), COMBO.maxStacks) * COMBO.step +
+      bonus
+    );
   }
 
   private baseKillReward(kind: EnemyKind, wave: number): number {
@@ -796,6 +849,15 @@ export class Game {
     this.enemies.onPlayerDamage = (damage) => {
       if (this.state !== 'playing') return;
       if (this.godMode) return;
+      // M1:冲刺无敌帧 — 期间免疫伤害并播报一次「闪避」
+      if (this.player.isInvulnerable) {
+        if (!this.dodgeShown) {
+          this.dodgeShown = true;
+          this.floatTextAtView('闪避!', '#6ff7d2');
+          this.audio.dashReady();
+        }
+        return;
+      }
       if (this.shieldTime > 0) {
         this.audio.uiClick();
         return;
@@ -814,7 +876,14 @@ export class Game {
 
     this.enemies.onEnemyKilled = (kind, wave, pos) => {
       this.streak++;
-      this.comboTimer = COMBO.window + 1.5 * (this.buffs.combo ?? 0);
+      this.comboWindow = COMBO.window + 1.5 * (this.buffs.combo ?? 0);
+      this.comboTimer = this.comboWindow;
+      // M1:连杀档位播报(双杀/三连杀/五连杀…),档位越高音效越亮
+      const tierIdx = COMBO_TIERS.findIndex((t) => t.kills === this.streak);
+      if (tierIdx >= 0) {
+        this.hud.comboCallout(COMBO_TIERS[tierIdx].label, this.streak);
+        this.audio.comboTier(tierIdx);
+      }
       const mult = this.comboMult();
       const gain = Math.round(
         this.baseKillReward(kind, wave) * mult * this.enemies.rewardMul
@@ -958,7 +1027,7 @@ export class Game {
       ) {
         const dir = this.currentWishDir();
         if (this.player.tryDash(dir.x, dir.z)) {
-          this.audio.dash();
+          this.onDashStarted(dir);
         }
         this.lastTapCode = '';
       } else {
@@ -1058,6 +1127,7 @@ export class Game {
     this.camera.aspect = window.innerWidth / window.innerHeight;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this.composer?.setSize(window.innerWidth, window.innerHeight);
   };
 
   private onContextMenu = (e: Event): void => {
@@ -1105,9 +1175,35 @@ export class Game {
 
     if (this.state === 'playing') {
       this.updatePlaying(dt);
+    } else {
+      // M1:主菜单/结算界面的缓慢环绕运镜,展示星空战场
+      if (
+        this.state === 'menu' ||
+        this.state === 'board' ||
+        this.state === 'dead'
+      ) {
+        this.menuTime += dt;
+        const t = this.menuTime * 0.07;
+        this.camera.position.set(
+          Math.sin(t) * 15,
+          3.2 + Math.sin(t * 0.6) * 0.7,
+          Math.cos(t) * 15
+        );
+        this.camera.lookAt(0, 1.6, 0);
+      }
     }
 
-    this.renderer.render(this.scene, this.camera);
+    // M1:枪身只在战斗相关状态下可见
+    this.weapon.gun.visible =
+      this.state === 'playing' ||
+      this.state === 'paused' ||
+      this.state === 'shop';
+
+    if (this.composer) {
+      this.composer.render();
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
   };
 
   private updatePlaying(dt: number): void {
@@ -1131,6 +1227,11 @@ export class Game {
         this.hud.setCombo(null, 1);
       }
     }
+
+    // M1:冲刺冷却完毕提示音
+    const dashFrac = this.player.dashCooldownFrac;
+    if (this.prevDashFrac > 0 && dashFrac <= 0) this.audio.dashReady();
+    this.prevDashFrac = dashFrac;
 
     this.shieldTime = Math.max(0, this.shieldTime - dt);
     this.overloadTime = Math.max(0, this.overloadTime - dt);
@@ -1191,6 +1292,9 @@ export class Game {
       shieldActive: this.shieldTime > 0,
       overloadActive: this.overloadTime > 0,
       infiniteAmmo: this.shieldTime > 0,
+      dashFrac,
+      comboFrac:
+        this.streak >= 2 ? Math.max(0, this.comboTimer / this.comboWindow) : 0,
     });
 
     const boss = this.enemies.boss;
@@ -1221,11 +1325,18 @@ export class Game {
 
     const critChance = 0.15 * (this.buffs.crit ?? 0);
 
+    // M1:准星标记分级 — 击杀 > 爆头/暴击 > 普通命中
+    let marker: 'hit' | 'crit' | 'kill' = 'hit';
+    let headshot = false;
+
     for (const hit of hits) {
       if (!hit.enemy) continue;
       const crit = hit.head || (critChance > 0 && Math.random() < critChance);
       const dmg = damage * hit.damageMul * (crit ? 2 : 1);
-      this.hud.hitMarker();
+      if (crit) {
+        marker = 'crit';
+        headshot = hit.head;
+      }
       this.audio.enemyHit();
       this.floatText.add(
         new THREE.Vector3(hit.point.x, hit.point.y + 0.35, hit.point.z),
@@ -1233,7 +1344,13 @@ export class Game {
         crit ? '#ffd166' : '#ffffff',
         0.7
       );
-      this.enemies.applyDamage(hit.enemy, dmg);
+      if (this.enemies.applyDamage(hit.enemy, dmg)) marker = 'kill';
+    }
+
+    if (marker !== 'hit' || hits.some((h) => h.enemy)) {
+      this.hud.hitMarker(marker);
+      // M1:爆头附加清脆提示音
+      if (headshot && marker !== 'kill') this.audio.headshotPing();
     }
   }
 
@@ -1259,6 +1376,7 @@ export class Game {
         mat.dispose();
       }
     });
+    this.composer?.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();
   }
