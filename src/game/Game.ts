@@ -12,6 +12,7 @@ import { TouchControls } from './TouchControls';
 import {
   DEFAULT_WEAPON,
   getWeaponDef,
+  WEAPON_DEFS,
   UPGRADE_DEFS,
   UpgradeId,
   WEAPON_UPGRADE,
@@ -359,6 +360,7 @@ export class Game {
       upgrades,
       weaponLevels: this.weaponLevels,
       items: this.items,
+      wave: this.enemies.wave,
     };
   }
 
@@ -369,6 +371,11 @@ export class Game {
   private buyWeapon(id: string): void {
     const def = getWeaponDef(id);
     if (!def || this.ownedWeapons.has(id)) return;
+    if (this.enemies.wave < def.unlockWave) {
+      this.audio.deny();
+      this.hud.shopMessage(`该武器第 ${def.unlockWave} 波后解锁`);
+      return;
+    }
     if (this.credits < def.cost) {
       this.audio.deny();
       this.hud.shopMessage('积分不足');
@@ -445,7 +452,7 @@ export class Game {
     } else if (id === 'shield') {
       this.shieldTime = 6;
       this.audio.upgrade();
-      this.floatTextAtView('能量护盾 6 秒', '#7df3ff');
+      this.floatTextAtView('能量护盾 6 秒 · 无限弹药', '#7df3ff');
     } else if (id === 'overload') {
       this.overloadTime = 8;
       this.audio.upgrade();
@@ -566,6 +573,10 @@ export class Game {
       } else {
         this.audio.waveStart();
         this.hud.waveBanner(`第 ${wave} 波来袭`);
+      }
+      const unlocked = WEAPON_DEFS.find((d) => d.unlockWave === wave);
+      if (unlocked) {
+        this.floatTextAtView(`商店解锁:${unlocked.name}`, '#ffd166');
       }
     };
 
@@ -793,6 +804,7 @@ export class Game {
 
     this.shieldTime = Math.max(0, this.shieldTime - dt);
     this.overloadTime = Math.max(0, this.overloadTime - dt);
+    this.weapon.infiniteAmmo = this.shieldTime > 0;
 
     const p = this.player;
     this.camera.position.set(
@@ -841,6 +853,7 @@ export class Game {
       items: this.items,
       shieldActive: this.shieldTime > 0,
       overloadActive: this.overloadTime > 0,
+      infiniteAmmo: this.shieldTime > 0,
     });
 
     const boss = this.enemies.boss;
@@ -869,17 +882,18 @@ export class Game {
       (this.overloadTime > 0 ? 2 : 1);
 
     for (const hit of hits) {
-      if (hit.enemy) {
-        this.hud.hitMarker();
-        this.audio.enemyHit();
-        this.floatText.add(
-          new THREE.Vector3(hit.point.x, hit.point.y + 0.35, hit.point.z),
-          String(Math.round(damage)),
-          '#ffffff',
-          0.7
-        );
-        this.enemies.applyDamage(hit.enemy, damage);
-      }
+      if (!hit.enemy) continue;
+      const crit = hit.head;
+      const dmg = damage * hit.damageMul * (crit ? 2 : 1);
+      this.hud.hitMarker();
+      this.audio.enemyHit();
+      this.floatText.add(
+        new THREE.Vector3(hit.point.x, hit.point.y + 0.35, hit.point.z),
+        crit ? `暴击 ${Math.round(dmg)}` : String(Math.round(dmg)),
+        crit ? '#ffd166' : '#ffffff',
+        0.7
+      );
+      this.enemies.applyDamage(hit.enemy, dmg);
     }
   }
 

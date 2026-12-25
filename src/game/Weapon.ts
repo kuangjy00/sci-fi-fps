@@ -8,6 +8,8 @@ import { DEFAULT_WEAPON, WeaponDef, WEAPON_UPGRADE } from './Weapons';
 export interface HitInfo {
   enemy: Enemy | null;
   point: THREE.Vector3;
+  damageMul: number;
+  head: boolean;
 }
 
 /** 步枪:属性由 WeaponDef 驱动,支持多弹丸(霰弹)。 */
@@ -18,11 +20,15 @@ export class Weapon {
   reloading = false;
   recoilPitch = 0;
   recoilYaw = 0;
+  /** 无限弹药(护盾期间),由 Game 每帧设置。 */
+  infiniteAmmo = false;
 
   private reloadTimer = 0;
   private cooldown = 0;
   private kick = 0;
   private flashTime = 0;
+  private bloom = 0;
+  private extras: Record<string, THREE.Group> = {};
 
   private muzzle: THREE.Object3D;
   private flash: THREE.Mesh;
@@ -87,6 +93,8 @@ export class Weapon {
     this.gun.add(grip);
     this.disposables.push(gripGeo, gripMat);
 
+    this.buildExtras(gripMat, barrelMat);
+
     this.muzzle = new THREE.Object3D();
     this.muzzle.position.set(0, 0.02, -0.72);
     this.gun.add(this.muzzle);
@@ -149,12 +157,17 @@ export class Weapon {
     };
   }
 
-  /** 按武器类型调整枪身比例,让不同武器看起来不同。 */
+  /** 按武器类型切换外观部件并调整枪身比例,让不同武器 silhouette 明显不同。 */
   private applyModel(): void {
     this.bodyMesh.scale.set(1, 1, 1);
     this.barrelMesh.scale.set(1, 1, 1);
     this.cellMesh.scale.set(1, 1, 1);
     this.barrelMesh.position.set(0, 0.02, -0.5);
+    this.barrelMesh.visible = this.def.id !== 'shotgun';
+
+    for (const id of Object.keys(this.extras)) {
+      this.extras[id].visible = id === this.def.id;
+    }
 
     switch (this.def.id) {
       case 'smg':
@@ -163,13 +176,12 @@ export class Weapon {
         this.barrelMesh.position.z = -0.42;
         break;
       case 'shotgun':
-        this.bodyMesh.scale.set(1.35, 1.25, 0.95);
-        this.barrelMesh.scale.set(1.7, 0.85, 1.7);
+        this.bodyMesh.scale.set(1.3, 1.2, 1.0);
         break;
       case 'sniper':
         this.bodyMesh.scale.set(0.85, 0.95, 1.25);
-        this.barrelMesh.scale.set(0.75, 1.8, 0.75);
-        this.barrelMesh.position.z = -0.62;
+        this.barrelMesh.scale.set(0.6, 1.9, 0.6);
+        this.barrelMesh.position.z = -0.66;
         this.cellMesh.scale.set(0.8, 0.8, 1.3);
         break;
       case 'plasma':
@@ -179,6 +191,88 @@ export class Weapon {
       default:
         break;
     }
+  }
+
+  /** 为每类武器构建专属外观件(导轨/枪托/扩容弹匣/双管/泵动木托/瞄准镜/能量环)。 */
+  private buildExtras(dark: THREE.Material, metal: THREE.Material): void {
+    const wood = new THREE.MeshStandardMaterial({
+      color: 0x8a5a2b,
+      roughness: 0.7,
+      metalness: 0.2,
+    });
+    this.disposables.push(wood);
+
+    const rifle = new THREE.Group();
+    this.addBox(rifle, dark, 0.05, 0.035, 0.34, 0, 0.085, -0.12);
+    this.addBox(rifle, dark, 0.07, 0.11, 0.2, 0, -0.02, 0.26);
+    this.extras.rifle = rifle;
+
+    const smg = new THREE.Group();
+    this.addBox(smg, dark, 0.05, 0.18, 0.09, 0, -0.16, -0.16, 0.18);
+    this.addBox(smg, metal, 0.05, 0.05, 0.18, 0, -0.06, -0.36);
+    this.extras.smg = smg;
+
+    const shotgun = new THREE.Group();
+    this.addCyl(shotgun, metal, 0.02, 0.55, -0.035, 0.02, -0.5);
+    this.addCyl(shotgun, metal, 0.02, 0.55, 0.035, 0.02, -0.5);
+    this.addBox(shotgun, wood, 0.1, 0.07, 0.24, 0, -0.04, -0.42);
+    this.addBox(shotgun, wood, 0.07, 0.1, 0.22, 0, -0.03, 0.25);
+    this.extras.shotgun = shotgun;
+
+    const sniper = new THREE.Group();
+    this.addCyl(sniper, dark, 0.035, 0.26, 0, 0.12, -0.16);
+    this.addBox(sniper, dark, 0.03, 0.06, 0.04, 0, 0.075, -0.08);
+    this.addBox(sniper, dark, 0.03, 0.06, 0.04, 0, 0.075, -0.24);
+    this.addCyl(sniper, metal, 0.032, 0.1, 0, 0.02, -0.95);
+    this.extras.sniper = sniper;
+
+    const plasma = new THREE.Group();
+    const ringGeo = new THREE.TorusGeometry(0.06, 0.015, 8, 20);
+    this.disposables.push(ringGeo);
+    for (const z of [-0.36, -0.46]) {
+      const ring = new THREE.Mesh(ringGeo, this.cellMat);
+      ring.position.set(0, 0.02, z);
+      plasma.add(ring);
+    }
+    this.extras.plasma = plasma;
+
+    for (const g of Object.values(this.extras)) this.gun.add(g);
+  }
+
+  private addBox(
+    parent: THREE.Object3D,
+    mat: THREE.Material,
+    w: number,
+    h: number,
+    d: number,
+    x: number,
+    y: number,
+    z: number,
+    rotX = 0
+  ): void {
+    const geo = new THREE.BoxGeometry(w, h, d);
+    this.disposables.push(geo);
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.set(x, y, z);
+    mesh.rotation.x = rotX;
+    parent.add(mesh);
+  }
+
+  private addCyl(
+    parent: THREE.Object3D,
+    mat: THREE.Material,
+    radius: number,
+    length: number,
+    x: number,
+    y: number,
+    z: number
+  ): void {
+    const geo = new THREE.CylinderGeometry(radius, radius, length, 10);
+    this.disposables.push(geo);
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.rotation.x = Math.PI / 2;
+    mesh.position.set(x, y, z);
+    parent.add(mesh);
   }
 
   get reloadingProgress(): number {
@@ -200,13 +294,15 @@ export class Weapon {
     moving: boolean
   ): HitInfo[] | null {
     if (this.reloading || this.cooldown > 0) return null;
-    if (this.ammo <= 0) {
-      if (!this.reloading) this.audio.empty();
-      this.startReload();
-      return null;
+    if (!this.infiniteAmmo) {
+      if (this.ammo <= 0) {
+        if (!this.reloading) this.audio.empty();
+        this.startReload();
+        return null;
+      }
+      this.ammo--;
     }
-
-    this.ammo--;
+    this.bloom = Math.min(0.06, this.bloom + (this.def.bloom ?? 0));
     this.cooldown = this.def.fireInterval;
     this.recoilPitch = Math.min(
       this.recoilPitch + this.def.recoil,
@@ -233,7 +329,8 @@ export class Weapon {
     const baseSpread =
       this.def.spread +
       (moving ? WEAPON.moveSpread * this.def.moveSpreadMul : 0) +
-      this.recoilPitch * 0.35;
+      this.recoilPitch * 0.35 +
+      this.bloom;
 
     for (let p = 0; p < this.def.pellets; p++) {
       const dir = camera.getWorldDirection(new THREE.Vector3());
@@ -254,28 +351,43 @@ export class Weapon {
       );
 
       let endPoint = this.raycaster.ray.at(100, new THREE.Vector3());
-      let enemy: Enemy | null = null;
+      const pierce = this.def.pierce ?? 1;
+      let pierced = 0;
 
-      if (intersections.length > 0) {
-        const hit = intersections[0];
-        endPoint = hit.point.clone();
-        enemy = this.findEnemy(hit.object);
-        this.effects.addSparks(
-          endPoint,
-          enemy ? 0x66eeff : 0xffcc88,
-          enemy ? 6 : 4
-        );
+      for (const isect of intersections) {
+        const enemy = this.findEnemy(isect.object);
+        if (!enemy) {
+          endPoint = isect.point.clone();
+          this.effects.addSparks(endPoint, 0xffcc88, 4);
+          break;
+        }
+        endPoint = isect.point.clone();
+        this.effects.addSparks(endPoint, 0x66eeff, 6);
+        hits.push({
+          enemy,
+          point: endPoint,
+          damageMul: this.falloffMul(camPos.distanceTo(endPoint)),
+          head: isect.object.userData.head === true,
+        });
+        if (++pierced >= pierce) break;
       }
 
       this.effects.addTracer(muzzleWorld, endPoint);
-      hits.push({ enemy, point: endPoint });
     }
 
     return hits;
   }
 
+  private falloffMul(dist: number): number {
+    const f = this.def.falloff;
+    if (!f || dist <= f.start) return 1;
+    if (dist >= f.end) return f.min;
+    return 1 + ((f.min - 1) * (dist - f.start)) / (f.end - f.start);
+  }
+
   update(dt: number, moving: boolean, bobPhase: number): void {
     this.cooldown = Math.max(0, this.cooldown - dt);
+    this.bloom = Math.max(0, this.bloom - this.bloom * 5 * dt - 0.002 * dt);
 
     if (this.reloading) {
       this.reloadTimer -= dt;
@@ -318,6 +430,8 @@ export class Weapon {
     this.reloading = false;
     this.reloadTimer = 0;
     this.cooldown = 0;
+    this.bloom = 0;
+    this.infiniteAmmo = false;
     this.kick = 0;
     this.recoilPitch = 0;
     this.recoilYaw = 0;

@@ -93,11 +93,13 @@ export class Enemy {
     const headGeo = track(new THREE.BoxGeometry(0.45, 0.35, 0.4));
     const head = new THREE.Mesh(headGeo, this.bodyMat);
     head.position.y = 1.62;
+    head.userData.head = true;
     this.group.add(head);
 
     const eyeGeo = track(new THREE.BoxGeometry(0.3, 0.07, 0.06));
     const eye = new THREE.Mesh(eyeGeo, this.glowMat);
     eye.position.set(0, 1.64, 0.21);
+    eye.userData.head = true;
     this.group.add(eye);
 
     const armGeo = track(new THREE.BoxGeometry(0.16, 0.62, 0.16));

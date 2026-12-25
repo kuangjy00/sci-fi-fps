@@ -40,6 +40,7 @@ export interface HudData {
   items: Record<ItemId, number>;
   shieldActive: boolean;
   overloadActive: boolean;
+  infiniteAmmo: boolean;
 }
 
 export interface ShopUpgradeView {
@@ -58,6 +59,7 @@ export interface ShopData {
   upgrades: ShopUpgradeView[];
   weaponLevels: Record<string, number>;
   items: Record<ItemId, number>;
+  wave: number;
 }
 
 export interface HudCallbacks {
@@ -287,8 +289,8 @@ export class Hud {
     this.healthBar.classList.toggle('low', hpPct <= 35);
     this.healthText.textContent = String(Math.ceil(d.hp));
 
-    this.ammoEl.textContent = String(d.ammo);
-    this.ammoEl.classList.toggle('low', d.ammo <= 5);
+    this.ammoEl.textContent = d.infiniteAmmo ? '∞' : String(d.ammo);
+    this.ammoEl.classList.toggle('low', !d.infiniteAmmo && d.ammo <= 5);
     this.ammoSep.textContent = `/ ${d.magSize}`;
     this.reloadHint.classList.toggle('hidden', !d.reloading);
 
@@ -492,6 +494,7 @@ export class Hud {
         const isOwned = data.owned.has(def.id);
         const isEquipped = def.id === data.equippedId;
         const affordable = data.credits >= def.cost;
+        const locked = !isOwned && data.wave < def.unlockWave;
         const colorHex = `#${def.color.toString(16).padStart(6, '0')}`;
         const level = data.weaponLevels[def.id] ?? 0;
         const maxed = level >= WEAPON_UPGRADE.maxLevel;
@@ -502,6 +505,8 @@ export class Hud {
           action = '<button disabled>已装备</button>';
         } else if (isOwned) {
           action = `<button data-action="equip" data-id="${def.id}">装备</button>`;
+        } else if (locked) {
+          action = `<button disabled>第 ${def.unlockWave} 波解锁</button>`;
         } else {
           action = `<button data-action="buy" data-id="${def.id}"${
             affordable ? '' : ' disabled'
@@ -527,7 +532,13 @@ export class Hud {
             <li>弹匣 <b>${def.magSize}</b></li>
             <li>换弹 <b>${def.reloadTime.toFixed(1)}秒</b></li>
           </ul>
-          ${isOwned ? '' : `<div class="shop-price">价格 ${def.cost}</div>`}
+          ${
+            isOwned
+              ? ''
+              : `<div class="shop-price">价格 ${def.cost}${
+                  locked ? ` · 第 ${def.unlockWave} 波解锁` : ''
+                }</div>`
+          }
           ${action}
           ${upgrade}
         </div>`;
