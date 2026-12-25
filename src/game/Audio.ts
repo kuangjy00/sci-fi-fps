@@ -237,6 +237,33 @@ export class AudioSystem {
     this.tone({ type: 'sawtooth', from: 240, to: 110, dur: 0.3, vol: 0.15, delay: 0.18 });
   }
 
+  // ---------------- M4:协同/进化音效(短促,不打断战斗) ----------------
+
+  /** 雷暴连锁的电弧劈击声。 */
+  chainZap(): void {
+    this.tone({ type: 'sawtooth', from: 1500, to: 280, dur: 0.08, vol: 0.13 });
+    this.noise({ dur: 0.06, vol: 0.1, filter: 'highpass', from: 2200, to: 4200 });
+  }
+
+  /** 熔毁爆破的低频闷爆。 */
+  meltdown(): void {
+    this.noise({ dur: 0.28, vol: 0.38, filter: 'lowpass', from: 1400, to: 90 });
+    this.tone({ type: 'sine', from: 150, to: 42, dur: 0.24, vol: 0.32 });
+  }
+
+  /** 相位猎手启动的上行扫频。 */
+  phaseBurst(): void {
+    this.tone({ type: 'sine', from: 520, to: 1500, dur: 0.12, vol: 0.13 });
+    this.tone({ type: 'sine', from: 900, to: 1900, dur: 0.1, vol: 0.09, delay: 0.06 });
+  }
+
+  /** 协同成型(流派凑齐)的三音确认。 */
+  synergyActive(): void {
+    this.tone({ type: 'square', from: 523, to: 523, dur: 0.08, vol: 0.15 });
+    this.tone({ type: 'square', from: 784, to: 784, dur: 0.08, vol: 0.15, delay: 0.09 });
+    this.tone({ type: 'square', from: 1047, to: 1047, dur: 0.16, vol: 0.17, delay: 0.18 });
+  }
+
   // ---------------- 自适应音乐(A4) ----------------
 
   get musicOn(): boolean {

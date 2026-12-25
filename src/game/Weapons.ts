@@ -20,6 +20,8 @@ export interface WeaponDef {
   pierce?: number;
   /** 伤害衰减:start 内满伤,到 end 线性降到 min。 */
   falloff?: { start: number; end: number; min: number };
+  /** M4:武器进化节点 — 达到等级后开火表现发生可见变化。 */
+  evolve?: { level: number; name: string; desc: string };
 }
 
 export const WEAPON_DEFS: WeaponDef[] = [
@@ -39,6 +41,11 @@ export const WEAPON_DEFS: WeaponDef[] = [
     color: 0x2ee6c8,
     unlockWave: 1,
     bloom: 0.0008,
+    evolve: {
+      level: 3,
+      name: '涌流模式',
+      desc: '每第 4 发发射贯穿涌流弹,命中触发连锁闪电',
+    },
   },
   {
     id: 'smg',
@@ -74,6 +81,11 @@ export const WEAPON_DEFS: WeaponDef[] = [
     color: 0xffa63d,
     unlockWave: 4,
     falloff: { start: 8, end: 20, min: 0.35 },
+    evolve: {
+      level: 3,
+      name: '熔毁弹',
+      desc: '每第 3 发装填熔毁弹,命中后爆燃并点燃敌人',
+    },
   },
   {
     id: 'sniper',

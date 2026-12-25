@@ -28,6 +28,12 @@ export class Weapon {
   /** A1 抽卡 buff:射速/换弹倍率,由 Game 设置。 */
   fireRateMul = 1;
   reloadMul = 1;
+  /** M4:相位猎手激活期间弹道染青色,由 Game 每帧设置。 */
+  phaseTint = false;
+  /** M4:最近一次开火的特殊弹类型(Game 据此结算连锁/爆炸)。 */
+  lastShotSpecial: 'none' | 'surge' | 'meltdown' = 'none';
+
+  private shotCount = 0;
 
   private reloadTimer = 0;
   private cooldown = 0;
@@ -311,6 +317,18 @@ export class Weapon {
     }
     this.bloom = Math.min(0.06, this.bloom + (this.def.bloom ?? 0));
     this.cooldown = this.def.fireInterval * this.fireRateMul;
+
+    // M4:武器进化节点 — 满足等级后周期性装填特殊弹
+    this.shotCount++;
+    this.lastShotSpecial = 'none';
+    const evolve = this.baseDef.evolve;
+    if (evolve && this.level >= evolve.level) {
+      if (this.def.id === 'rifle' && this.shotCount % 4 === 0) {
+        this.lastShotSpecial = 'surge';
+      } else if (this.def.id === 'shotgun' && this.shotCount % 3 === 0) {
+        this.lastShotSpecial = 'meltdown';
+      }
+    }
     this.recoilPitch = Math.min(
       this.recoilPitch + this.def.recoil,
       this.def.recoil * 4.5
@@ -341,6 +359,11 @@ export class Weapon {
     this.flashMat.color
       .setHex(this.def.color)
       .lerp(new THREE.Color(0xffe9c0), 0.45);
+    // M4:熔毁弹的枪口焰偏深橙且更大,一眼可辨
+    if (this.lastShotSpecial === 'meltdown') {
+      this.flashMat.color.setHex(0xff6a2a);
+      this.flash.scale.multiplyScalar(1.6);
+    }
     this.flashLight.intensity = 8 + flashScale * 4;
     this.audio.shoot(this.def.id);
 
@@ -349,10 +372,18 @@ export class Weapon {
     const muzzleWorld = this.muzzle.getWorldPosition(new THREE.Vector3());
 
     // M1:曳光参数按武器区分(颜色/粗细/存续)
-    const tracerColor = this.def.color;
-    const tracerRadius =
+    // M4:surge 特殊弹更粗更长;相位激活期间全部弹道染青
+    let tracerColor = this.def.color;
+    let tracerRadius =
       this.def.id === 'plasma' ? 0.026 : this.def.id === 'sniper' ? 0.014 : 0.02;
-    const tracerLife = this.def.id === 'sniper' ? 0.11 : 0.085;
+    let tracerLife = this.def.id === 'sniper' ? 0.11 : 0.085;
+    if (this.lastShotSpecial === 'surge') {
+      tracerColor = 0x9fd8ff;
+      tracerRadius = 0.034;
+      tracerLife = 0.13;
+    } else if (this.phaseTint) {
+      tracerColor = 0x7df3ff;
+    }
 
     // M1:步枪类武器抛壳 — 枪身右下侧抛出,不经过视野中心
     if (
@@ -398,7 +429,9 @@ export class Weapon {
       );
 
       let endPoint = this.raycaster.ray.at(100, new THREE.Vector3());
-      const pierce = this.def.pierce ?? 1;
+      // M4:surge 特殊弹固定贯穿 3 名敌人
+      const pierce =
+        this.lastShotSpecial === 'surge' ? 3 : this.def.pierce ?? 1;
       let pierced = 0;
 
       for (const isect of intersections) {
@@ -487,12 +520,21 @@ export class Weapon {
     this.gun.rotation.z = moving ? Math.sin(bobPhase) * 0.01 : 0;
   }
 
+  /** M4:当前是否已达成进化节点(商店/ HUD 展示用)。 */
+  get evolved(): boolean {
+    const e = this.baseDef.evolve;
+    return !!e && this.level >= e.level;
+  }
+
   reset(): void {
     this.ammo = this.def.magSize;
     this.reloading = false;
     this.reloadTimer = 0;
     this.cooldown = 0;
     this.bloom = 0;
+    this.shotCount = 0;
+    this.lastShotSpecial = 'none';
+    this.phaseTint = false;
     this.infiniteAmmo = false;
     this.fireRateMul = 1;
     this.reloadMul = 1;

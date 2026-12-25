@@ -8,13 +8,22 @@ import { HazardSystem } from './Hazards';
 import { Player } from './Player';
 import { Weapon } from './Weapon';
 import { EnemyManager } from './EnemyManager';
-import { EnemyKind } from './Enemy';
+import { Enemy, EnemyKind } from './Enemy';
 import { Effects } from './Effects';
 import { FloatText } from './FloatText';
 import { Hud, ShopData, ShopUpgradeView } from './HUD';
 import { AudioSystem } from './Audio';
 import { TouchControls } from './TouchControls';
-import { randomBuff, hashString, mulberry32, todayKey } from './Buffs';
+import {
+  hashString,
+  mulberry32,
+  todayKey,
+  pickWeightedBuff,
+  schoolTotals,
+  SYNERGY_DEFS,
+  SCHOOL_META,
+  SchoolId,
+} from './Buffs';
 import { FieldProps } from './FieldProps';
 import { MISSION_META } from './Mission';
 import {
@@ -87,6 +96,19 @@ export class Game {
   private sensitivity = DEFAULT_SENSITIVITY;
   private intermissionText: string | null = null;
   private buffs: Record<string, number> = {};
+  /** M4:已激活协同与保底/节流状态。 */
+  private synergies = new Set<string>();
+  private grantsSinceSynergy = 0;
+  /** M4:熔毁协同的命中蓄能。 */
+  private meltCharge = 0;
+  /** M4:相位猎手的剩余爆发弹数与窗口秒数。 */
+  private phaseShots = 0;
+  private phaseTime = 0;
+  /** M4:燃烧中的敌人 → 剩余燃烧秒数。 */
+  private burns = new Map<Enemy, number>();
+  private burnTickTimer = 0;
+  private lastZapSoundAt = 0;
+  private synergyToastAt: Record<string, number> = {};
   /** 作弊面板:无敌开关,跨局保留。 */
   private godMode = false;
   /** B3:每日挑战模式(词缀/编成按日期种子固定)。 */
@@ -466,7 +488,22 @@ export class Game {
   // ---------------- 强化模块(波次清除自动发放) ----------------
 
   private grantRandomBuff(): void {
-    const def = randomBuff(() => this.enemies.nextRandom());
+    const totals = schoolTotals(this.buffs);
+    // M4 轻保底:连续多次发放仍无协同成型时,强制向最接近成型的流派倾斜
+    this.grantsSinceSynergy++;
+    let force: SchoolId | null = null;
+    if (this.synergies.size === 0 && this.grantsSinceSynergy >= 4) {
+      let best: SchoolId = 'volt';
+      for (const s of ['melt', 'phase'] as SchoolId[]) {
+        if (totals[s] > totals[best]) best = s;
+      }
+      force = best;
+    }
+    const def = pickWeightedBuff(
+      () => this.enemies.nextRandom(),
+      totals,
+      force
+    );
     this.buffs[def.id] = (this.buffs[def.id] ?? 0) + 1;
     if (def.id === 'maxhp') {
       this.player.maxHp += 20;
@@ -479,6 +516,34 @@ export class Game {
       `${def.icon} 获得强化:${def.name}${count > 1 ? ` ×${count}` : ''}`,
       '#6ff7d2'
     );
+    if (def.school) {
+      totals[def.school]++;
+      this.checkSynergyActivation(totals);
+    }
+  }
+
+  /** M4:流派模块凑齐阈值即永久激活协同(只触发一次)。 */
+  private checkSynergyActivation(totals: Record<SchoolId, number>): void {
+    for (const def of SYNERGY_DEFS) {
+      if (this.synergies.has(def.id)) continue;
+      if (totals[def.school] < def.threshold) continue;
+      this.synergies.add(def.id);
+      this.grantsSinceSynergy = 0;
+      const meta = SCHOOL_META[def.school];
+      this.audio.synergyActive();
+      this.floatTextAtView(
+        `${meta.icon} 流派构筑成型:${def.name} — ${def.desc}`,
+        meta.color
+      );
+    }
+  }
+
+  /** M4:协同触发提示(1.2 秒节流,避免高频战斗刷屏)。 */
+  private synergyToast(id: string, text: string, color: string): void {
+    const now = performance.now();
+    if ((this.synergyToastAt[id] ?? 0) > now - 1200) return;
+    this.synergyToastAt[id] = now;
+    this.floatTextAtView(text, color);
   }
 
   // ---------------- 作弊面板(隐藏入口:↑↑↓↓←→←→BA) ----------------
@@ -692,6 +757,16 @@ export class Game {
     this.overloadTime = 0;
     this.buffs = {};
     this.applyBuffs();
+    // M4:协同/爆发/燃烧状态整局重置
+    this.synergies.clear();
+    this.grantsSinceSynergy = 0;
+    this.meltCharge = 0;
+    this.phaseShots = 0;
+    this.phaseTime = 0;
+    this.burns.clear();
+    this.burnTickTimer = 0;
+    this.synergyToastAt = {};
+    this.hud.setBuild(null);
     this.hud.setModifier(null);
     this.streak = 0;
     this.comboTimer = 0;
@@ -788,6 +863,14 @@ export class Game {
     this.credits -= cost;
     this.weaponLevels[id] = level + 1;
     if (id === this.equippedId) this.weapon.setLevel(level + 1);
+    // M4:达成武器进化节点时明确播报
+    if (def.evolve && level + 1 === def.evolve.level) {
+      this.audio.synergyActive();
+      this.floatTextAtView(
+        `武器进化:${def.name} → ${def.evolve.name}(${def.evolve.desc})`,
+        '#ffd166'
+      );
+    }
     this.audio.upgrade();
     this.renderShopUI();
   }
@@ -908,6 +991,100 @@ export class Game {
     this.audio.dash();
     this.effects.addDashStreaks(this.camera.position, dir.x, dir.z);
     this.dodgeShown = false;
+    // M4 相位猎手:冲刺后进入相位爆发窗口(4 发/3 秒)
+    if (this.synergies.has('phase')) {
+      this.phaseShots = 4;
+      this.phaseTime = 3;
+      this.audio.phaseBurst();
+      this.effects.addRing(this.player.position, 0x6ff7d2, 1.8);
+      this.synergyToast(
+        'phase',
+        '💠 相位猎手:接下来 4 发相位暴击',
+        '#6ff7d2'
+      );
+    }
+  }
+
+  /** M4:敌人胸腔位置(电弧/燃烧的特效锚点)。 */
+  private enemyChest(e: Enemy): THREE.Vector3 {
+    const p = e.group.position;
+    return new THREE.Vector3(p.x, 1.0 * e.stats.scale, p.z);
+  }
+
+  /** M4:在 range 内找距 from 最近、未被本次连锁命中的活敌人。 */
+  private nearestEnemyExcluding(
+    from: Enemy,
+    excluded: Set<Enemy>,
+    range: number
+  ): Enemy | null {
+    let best: Enemy | null = null;
+    let bestD = range;
+    const fx = from.group.position.x;
+    const fz = from.group.position.z;
+    for (const e of this.enemies.enemies) {
+      if (e === from || excluded.has(e) || e.hp <= 0) continue;
+      const d = Math.hypot(
+        e.group.position.x - fx,
+        e.group.position.z - fz
+      );
+      if (d < bestD) {
+        bestD = d;
+        best = e;
+      }
+    }
+    return best;
+  }
+
+  /** M4 雷暴连锁:电弧从命中敌人弹跳至多 3 次,伤害逐跳衰减。
+   * 连锁伤害走 applyDamage,不会再次触发连锁/熔毁,防止滚雪球。 */
+  private chainLightning(from: Enemy, baseDamage: number): void {
+    const used = new Set<Enemy>([from]);
+    let current = from;
+    let prevPos = this.enemyChest(current);
+    let dmg = baseDamage * 0.45;
+    let jumps = 0;
+    for (let i = 0; i < 3; i++) {
+      const next = this.nearestEnemyExcluding(current, used, 6);
+      if (!next) break;
+      const pos = this.enemyChest(next);
+      this.effects.addTracer(prevPos, pos, 0x9fd8ff, 0.018, 0.12);
+      this.effects.addSparks(pos, 0x7df3ff, 4);
+      used.add(next);
+      this.enemies.applyDamage(next, dmg);
+      jumps++;
+      dmg *= 0.62;
+      current = next;
+      prevPos = pos;
+    }
+    if (jumps === 0) return;
+    const now = performance.now();
+    if (now - this.lastZapSoundAt > 90) {
+      this.audio.chainZap();
+      this.lastZapSoundAt = now;
+    }
+    this.synergyToast('chain', '⚡ 雷暴连锁', '#7df3ff');
+  }
+
+  /** M4 熔毁爆破:范围爆炸并点燃 4 秒(每 0.5 秒跳烧)。 */
+  private meltdownBlast(point: THREE.Vector3): void {
+    const blastPos = new THREE.Vector3(
+      point.x,
+      Math.max(0.6, point.y),
+      point.z
+    );
+    this.effects.addExplosion(blastPos, 2.4);
+    this.effects.addRing(point, 0xff6a2a, 3.4);
+    this.enemies.damageArea(point, 3.4, this.weapon.def.damage * 0.7);
+    for (const e of this.enemies.enemies) {
+      if (e.hp <= 0) continue;
+      const d = Math.hypot(
+        e.group.position.x - point.x,
+        e.group.position.z - point.z
+      );
+      if (d < 3.4) this.burns.set(e, 4);
+    }
+    this.audio.meltdown();
+    this.synergyToast('meltdown', '🔥 熔毁爆破', '#ff8c42');
   }
 
   private comboMult(): number {
@@ -1373,6 +1550,13 @@ export class Game {
     this.overloadTime = Math.max(0, this.overloadTime - dt);
     this.weapon.infiniteAmmo = this.shieldTime > 0;
 
+    // M4:相位爆发窗口衰减 + 弹道染色
+    if (this.phaseTime > 0) {
+      this.phaseTime = Math.max(0, this.phaseTime - dt);
+      if (this.phaseTime <= 0) this.phaseShots = 0;
+    }
+    this.weapon.phaseTint = this.phaseShots > 0 && this.phaseTime > 0;
+
     // A4:音乐强度随波次/敌人数量/连杀/BOSS 提升
     let musicLevel = 0;
     if (this.enemies.wave >= 1) musicLevel = 1;
@@ -1409,6 +1593,28 @@ export class Game {
 
     this.weapon.update(dt, result.moving, p.bobPhase);
     this.enemies.update(dt, p.position, this.arena);
+
+    // M4:燃烧持续伤害(每 0.5 秒一跳,敌人已死亡则移除)
+    if (this.burns.size > 0) {
+      this.burnTickTimer -= dt;
+      const doTick = this.burnTickTimer <= 0;
+      if (doTick) this.burnTickTimer = 0.5;
+      const burnDmg = this.weapon.def.damage * 0.06;
+      for (const [e, t] of this.burns) {
+        const left = t - dt;
+        if (e.hp <= 0 || left <= 0) {
+          this.burns.delete(e);
+          continue;
+        }
+        this.burns.set(e, left);
+        if (doTick) {
+          this.enemies.applyDamage(e, burnDmg);
+          if (Math.random() < 0.35) {
+            this.effects.addSparks(this.enemyChest(e), 0xff8c42, 2);
+          }
+        }
+      }
+    }
     // M2:环境机制推进(玩家脚底位置)
     this.hazardWarnTime = Math.max(0, this.hazardWarnTime - dt);
     this.hazardTickTime = Math.max(0, this.hazardTickTime - dt);
@@ -1427,7 +1633,10 @@ export class Game {
       credits: this.credits,
       wave: this.enemies.wave,
       enemiesLeft: this.enemies.remaining,
-      weaponName: this.weapon.def.name,
+      // M4:武器已进化时在名称后标注进化形态
+      weaponName: this.weapon.evolved && this.weapon.def.evolve
+        ? `${this.weapon.def.name} · ${this.weapon.def.evolve.name}`
+        : this.weapon.def.name,
       reloading: this.weapon.reloading,
       intermission: this.intermissionText,
       items: this.items,
@@ -1438,6 +1647,30 @@ export class Game {
       comboFrac:
         this.streak >= 2 ? Math.max(0, this.comboTimer / this.comboWindow) : 0,
     });
+
+    // M4:构筑状态显示(有模块后才出现;Hud 内部做差异渲染)
+    const totalModules = Object.values(this.buffs).reduce(
+      (s, n) => s + n,
+      0
+    );
+    let weaponLine: string | null = null;
+    const evoDef = getWeaponDef(this.equippedId);
+    if (evoDef?.evolve) {
+      const lv = this.weaponLevels[this.equippedId] ?? 0;
+      weaponLine =
+        lv >= evoDef.evolve.level
+          ? `武器:${evoDef.name} 已进化 · ${evoDef.evolve.name} ✓`
+          : `武器:${evoDef.name} Lv${lv}/${evoDef.evolve.level} → ${evoDef.evolve.name}`;
+    }
+    this.hud.setBuild(
+      totalModules > 0
+        ? {
+            counts: schoolTotals(this.buffs),
+            active: [...this.synergies],
+            weaponLine,
+          }
+        : null
+    );
 
     const boss = this.enemies.boss;
     this.hud.setBoss(boss ? boss.hp : null, boss ? boss.maxHp : 1);
@@ -1485,7 +1718,19 @@ export class Game {
       (1 + 0.12 * (this.buffs.damage ?? 0)) *
       (this.overloadTime > 0 ? 2 : 1);
 
-    const critChance = 0.15 * (this.buffs.crit ?? 0);
+    let critChance = 0.15 * (this.buffs.crit ?? 0);
+    let critMul = 2;
+    // M4 相位猎手:爆发窗口内暴击率大幅提升且暴击 ×3
+    const phaseBurst = this.phaseShots > 0 && this.phaseTime > 0;
+    if (phaseBurst) {
+      critChance = Math.min(1, critChance + 0.5);
+      critMul = 3;
+    }
+
+    const special = this.weapon.lastShotSpecial;
+    let enemyHits = 0;
+    let lastHitPoint: THREE.Vector3 | null = null;
+    let chained = false;
 
     // M1:准星标记分级 — 击杀 > 爆头/暴击 > 普通命中
     let marker: 'hit' | 'crit' | 'kill' = 'hit';
@@ -1500,7 +1745,7 @@ export class Game {
       }
       if (!hit.enemy) continue;
       const crit = hit.head || (critChance > 0 && Math.random() < critChance);
-      const dmg = damage * hit.damageMul * (crit ? 2 : 1);
+      const dmg = damage * hit.damageMul * (crit ? critMul : 1);
       if (crit) {
         marker = 'crit';
         headshot = hit.head;
@@ -1513,6 +1758,41 @@ export class Game {
         0.7
       );
       if (this.enemies.applyDamage(hit.enemy, dmg)) marker = 'kill';
+      enemyHits++;
+      lastHitPoint = hit.point;
+
+      // M4:surge 特殊弹必触发连锁;雷暴协同 25% 几率;每发最多一次
+      if (!chained) {
+        if (special === 'surge') {
+          chained = true;
+          this.chainLightning(hit.enemy, damage);
+        } else if (this.synergies.has('chain') && Math.random() < 0.25) {
+          chained = true;
+          this.chainLightning(hit.enemy, damage);
+        }
+      }
+    }
+
+    // M4:相位爆发按命中的开火消耗弹数
+    if (phaseBurst && enemyHits > 0) {
+      this.phaseShots--;
+      if (this.phaseShots <= 0) this.phaseTime = 0;
+    }
+
+    // M4:霰弹枪熔毁弹 — 命中即爆燃
+    if (special === 'meltdown' && lastHitPoint) {
+      this.meltdownBlast(lastHitPoint);
+    } else if (
+      this.synergies.has('meltdown') &&
+      enemyHits > 0 &&
+      special !== 'meltdown'
+    ) {
+      // M4:熔毁协同 — 命中蓄能,满 6 层在命中点引爆
+      this.meltCharge += enemyHits;
+      if (this.meltCharge >= 6 && lastHitPoint) {
+        this.meltCharge = 0;
+        this.meltdownBlast(lastHitPoint);
+      }
     }
 
     if (marker !== 'hit' || hits.some((h) => h.enemy)) {

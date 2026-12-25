@@ -6,7 +6,12 @@ import {
   ItemId,
 } from './Weapons';
 import { EnemyKind } from './Enemy';
-import { WaveModifier } from './Buffs';
+import {
+  WaveModifier,
+  SchoolId,
+  SCHOOL_META,
+  SYNERGY_DEFS,
+} from './Buffs';
 import { RadarBlip, DropPos } from './EnemyManager';
 import { RADAR_RANGE } from './constants';
 import {
@@ -50,6 +55,15 @@ export interface HudData {
 }
 
 export type HitMarkerKind = 'hit' | 'crit' | 'kill';
+
+/** M4:构筑状态视图数据(由 Game 每帧提供,Hud 做差异渲染)。 */
+export interface BuildView {
+  counts: Record<SchoolId, number>;
+  /** 已激活协同 id 列表。 */
+  active: string[];
+  /** 当前武器进化进度文案(null=该武器无进化节点)。 */
+  weaponLine: string | null;
+}
 
 export interface ShopUpgradeView {
   id: string;
@@ -164,6 +178,11 @@ export class Hud {
   };
 
   private modPill = document.getElementById('mod-pill') as HTMLElement;
+  // M4:构筑状态显示
+  private buildChipEl = document.getElementById('build-chip') as HTMLElement;
+  private buildSummaryEl = document.getElementById('build-summary') as HTMLElement;
+  private buildExpandEl = document.getElementById('build-expand') as HTMLElement;
+  private buildCache = '';
   private debugMessageEl = document.getElementById(
     'debug-message'
   ) as HTMLElement;
@@ -204,6 +223,7 @@ export class Hud {
   private shopData: ShopData | null = null;
 
   constructor(callbacks: HudCallbacks) {
+    this.initBuildChip();
     (document.getElementById('btn-start') as HTMLElement).addEventListener(
       'click',
       (e) => {
@@ -313,6 +333,62 @@ export class Hud {
     };
     this.sensStart.addEventListener('input', () => sensHandler(this.sensStart));
     this.sensPause.addEventListener('input', () => sensHandler(this.sensPause));
+  }
+
+  /** M4:点击构筑徽章展开/收起详情(不遮挡准星,触屏同样可点)。 */
+  private initBuildChip(): void {
+    this.buildChipEl.addEventListener('click', () => {
+      this.buildExpandEl.classList.toggle('hidden');
+    });
+  }
+
+  /** M4:更新构筑状态(内容变化时才重绘 DOM)。 */
+  setBuild(view: BuildView | null): void {
+    if (view === null) {
+      this.buildCache = '';
+      this.buildChipEl.classList.add('hidden');
+      this.buildExpandEl.classList.add('hidden');
+      return;
+    }
+    const key = JSON.stringify(view);
+    if (key === this.buildCache) return;
+    this.buildCache = key;
+    this.buildChipEl.classList.remove('hidden');
+
+    const schools: SchoolId[] = ['volt', 'melt', 'phase'];
+    this.buildSummaryEl.innerHTML = schools
+      .map((s) => {
+        const meta = SCHOOL_META[s];
+        const active = SYNERGY_DEFS.some(
+          (d) => d.school === s && view.active.includes(d.id)
+        );
+        return `<span class="bs-school${active ? ' active' : ''}" style="color:${
+          active ? meta.color : ''
+        }">${meta.icon}${view.counts[s]}</span>`;
+      })
+      .join('');
+
+    this.buildExpandEl.innerHTML =
+      SYNERGY_DEFS.map((d) => {
+        const meta = SCHOOL_META[d.school];
+        const count = view.counts[d.school];
+        const active = view.active.includes(d.id);
+        const pct = Math.min(100, Math.round((count / d.threshold) * 100));
+        return `<div class="build-row${active ? ' active' : ''}">
+          <span class="build-row-head" style="color:${meta.color}">${d.icon} ${d.name}${
+            active ? ' ✓' : ` ${count}/${d.threshold}`
+          }</span>
+          <span class="build-row-desc">${d.desc}</span>
+          ${
+            active
+              ? ''
+              : `<span class="build-track"><span class="build-fill" style="width:${pct}%;background:${meta.color}"></span></span>`
+          }
+        </div>`;
+      }).join('') +
+      (view.weaponLine
+        ? `<div class="build-weapon">${view.weaponLine}</div>`
+        : '');
   }
 
   setModifier(mod: WaveModifier | null): void {
@@ -674,11 +750,21 @@ export class Hud {
               }>强化 Lv.${level + 1} · ${upgradeCost}</button>`
           : '';
 
+        // M4:武器进化节点提示(已达成则高亮)
+        const evolveLine = def.evolve
+          ? `<div class="shop-evolve${
+              level >= def.evolve.level ? ' done' : ''
+            }">Lv${def.evolve.level} 进化 · ${def.evolve.name}:${
+              def.evolve.desc
+            }</div>`
+          : '';
+
         return `<div class="shop-card${isEquipped ? ' equipped' : ''}">
           <h3 style="color:${colorHex}">${def.name}${
             isOwned ? ` <span class="wlevel">Lv.${level}</span>` : ''
           }</h3>
           <p class="shop-desc">${def.desc}</p>
+          ${evolveLine}
           <ul class="shop-stats">
             <li>伤害 <b>${def.damage}${def.pellets > 1 ? ' ×' + def.pellets : ''}</b></li>
             <li>射速 <b>${(1 / def.fireInterval).toFixed(1)}/秒</b></li>
