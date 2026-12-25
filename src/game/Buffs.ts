@@ -21,13 +21,38 @@ export const BUFF_DEFS: BuffDef[] = [
   { id: 'magnet', name: '磁力核心', desc: '拾取范围 +60%,可叠加', icon: '🧲' },
 ];
 
-export function pickDraftCards(count: number): BuffDef[] {
-  const pool = [...BUFF_DEFS];
-  for (let i = pool.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [pool[i], pool[j]] = [pool[j], pool[i]];
+/** 波次清除后自动随机发放一个强化(不打断游玩节奏)。 */
+export function randomBuff(rng: () => number): BuffDef {
+  return BUFF_DEFS[Math.floor(rng() * BUFF_DEFS.length)];
+}
+
+/** 字符串 → 32 位种子(每日挑战用)。 */
+export function hashString(str: string): number {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
   }
-  return pool.slice(0, count);
+  return h >>> 0;
+}
+
+/** mulberry32:轻量确定性伪随机数生成器。 */
+export function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** 本地日期键,如 2026-12-26。 */
+export function todayKey(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+    d.getDate()
+  ).padStart(2, '0')}`;
 }
 
 /** A2:波次随机修饰符,代价与奖励成对出现。 */
@@ -131,9 +156,13 @@ export const WAVE_MODIFIERS: WaveModifier[] = [
   },
 ];
 
-/** 第 1 波与 BOSS 波不加修饰符;不与上一波重复。 */
-export function pickWaveModifier(wave: number, lastId: string): WaveModifier | null {
+/** 第 1 波与 BOSS 波不加修饰符;不与上一波重复。rng 可注入以实现每日挑战确定性。 */
+export function pickWaveModifier(
+  wave: number,
+  lastId: string,
+  rng: () => number = Math.random
+): WaveModifier | null {
   if (wave < 2 || wave % 5 === 0) return null;
   const pool = WAVE_MODIFIERS.filter((m) => m.id !== lastId);
-  return pool[Math.floor(Math.random() * pool.length)];
+  return pool[Math.floor(rng() * pool.length)];
 }

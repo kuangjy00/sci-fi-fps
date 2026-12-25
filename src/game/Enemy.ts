@@ -2,7 +2,14 @@ import * as THREE from 'three';
 import { ARENA_HALF } from './constants';
 import { Obstacle, moveWithCollision } from './collision';
 
-export type EnemyKind = 'grunt' | 'scout' | 'tank' | 'kamikaze' | 'boss';
+export type EnemyKind =
+  | 'grunt'
+  | 'scout'
+  | 'tank'
+  | 'kamikaze'
+  | 'boss'
+  | 'sentinel'
+  | 'splitter';
 
 export interface EnemyStats {
   kind: EnemyKind;
@@ -25,6 +32,7 @@ export interface EnemyCallbacks {
   fire: (from: THREE.Vector3, to: THREE.Vector3, stats: EnemyStats) => void;
   melee: (enemy: Enemy) => void;
   explode: (enemy: Enemy) => void;
+  enrage: (enemy: Enemy) => void;
 }
 
 const KIND_GLOW: Record<EnemyKind, number> = {
@@ -33,6 +41,8 @@ const KIND_GLOW: Record<EnemyKind, number> = {
   tank: 0xff8c42,
   kamikaze: 0x6dff5e,
   boss: 0xb46bff,
+  sentinel: 0x7df3ff,
+  splitter: 0x4ecdc4,
 };
 
 const UP = new THREE.Vector3(0, 1, 0);
@@ -54,6 +64,7 @@ export class Enemy {
   private burstLeft = 0;
   private burstTimer = 0;
   private attackCount = 0;
+  private enraged = false;
 
   private bodyMat: THREE.MeshStandardMaterial;
   private glowMat: THREE.MeshBasicMaterial;
@@ -88,7 +99,18 @@ export class Enemy {
     body.position.y = 1.0;
     if (stats.kind === 'tank') body.scale.set(1.3, 1, 1.3);
     if (stats.kind === 'boss') body.scale.set(1.15, 1.1, 1.15);
+    if (stats.kind === 'sentinel') body.scale.set(0.72, 1, 0.72);
+    if (stats.kind === 'splitter') body.scale.set(1.2, 0.85, 1.2);
     this.group.add(body);
+
+    if (stats.kind === 'sentinel') {
+      // 狙击兵:细长枪管
+      const barrelGeo = track(new THREE.CylinderGeometry(0.05, 0.05, 0.75, 8));
+      const barrel = new THREE.Mesh(barrelGeo, this.bodyMat);
+      barrel.rotation.x = Math.PI / 2;
+      barrel.position.set(0.46, 1.05, 0.45);
+      this.group.add(barrel);
+    }
 
     const headGeo = track(new THREE.BoxGeometry(0.45, 0.35, 0.4));
     const head = new THREE.Mesh(headGeo, this.bodyMat);
@@ -161,6 +183,15 @@ export class Enemy {
     const dx = playerPos.x - pos.x;
     const dz = playerPos.z - pos.z;
     const dist = Math.hypot(dx, dz) || 0.001;
+
+    // B2:BOSS 半血进入二阶段,移速与射速提升
+    if (s.kind === 'boss' && !this.enraged && this.hp > 0 && this.hp <= this.maxHp * 0.5) {
+      this.enraged = true;
+      s.speed *= 1.4;
+      s.fireInterval = Math.max(0.9, s.fireInterval * 0.7);
+      this.glowMat.color.setHex(0xff2244);
+      cb.enrage(this);
+    }
 
     this.group.rotation.y = Math.atan2(dx, dz);
 
@@ -276,7 +307,7 @@ export class Enemy {
     this.attackCount++;
 
     if (s.kind === 'boss' && this.attackCount % 3 === 0) {
-      // BOSS 扇形弹幕
+      // BOSS 扇形弹幕;狂暴后弹幕更宽更密
       const eye = new THREE.Vector3(
         pos.x,
         1.6 * s.scale,
@@ -285,8 +316,10 @@ export class Enemy {
       const chest = new THREE.Vector3(playerPos.x, 1.25, playerPos.z);
       const dir = new THREE.Vector3().subVectors(chest, eye).normalize();
       const perp = new THREE.Vector3().crossVectors(UP, dir).normalize();
-      for (let i = -2; i <= 2; i++) {
-        const target = chest.clone().addScaledVector(perp, i * 2.4);
+      const half = this.enraged ? 3 : 2;
+      const gap = this.enraged ? 2.0 : 2.4;
+      for (let i = -half; i <= half; i++) {
+        const target = chest.clone().addScaledVector(perp, i * gap);
         cb.fire(eye, target, s);
       }
     } else if (s.kind === 'boss') {

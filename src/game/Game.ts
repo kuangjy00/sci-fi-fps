@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { buildArena, Arena } from './Arena';
+import { buildArena, Arena, ARENA_LAYOUT_NAMES } from './Arena';
 import { Player } from './Player';
 import { Weapon } from './Weapon';
 import { EnemyManager } from './EnemyManager';
@@ -9,7 +9,7 @@ import { FloatText } from './FloatText';
 import { Hud, ShopData, ShopUpgradeView } from './HUD';
 import { AudioSystem } from './Audio';
 import { TouchControls } from './TouchControls';
-import { BUFF_DEFS, pickDraftCards } from './Buffs';
+import { randomBuff, hashString, mulberry32, todayKey } from './Buffs';
 import {
   DEFAULT_WEAPON,
   getWeaponDef,
@@ -40,7 +40,7 @@ type GameState =
   | 'dead'
   | 'shop'
   | 'board'
-  | 'draft';
+  | 'debug';
 
 const MOVE_KEYS = ['KeyW', 'KeyA', 'KeyS', 'KeyD'];
 
@@ -72,6 +72,25 @@ export class Game {
   private sensitivity = DEFAULT_SENSITIVITY;
   private intermissionText: string | null = null;
   private buffs: Record<string, number> = {};
+  /** 作弊面板:无敌开关,跨局保留。 */
+  private godMode = false;
+  /** B3:每日挑战模式(词缀/编成按日期种子固定)。 */
+  private dailyMode = false;
+  private lastLayout = -1;
+  private debugReturn: GameState = 'menu';
+  private konamiIdx = 0;
+  private static readonly KONAMI = [
+    'ArrowUp',
+    'ArrowUp',
+    'ArrowDown',
+    'ArrowDown',
+    'ArrowLeft',
+    'ArrowRight',
+    'ArrowLeft',
+    'ArrowRight',
+    'KeyB',
+    'KeyA',
+  ] as const;
 
   private streak = 0;
   private comboTimer = 0;
@@ -110,6 +129,12 @@ export class Game {
 
     this.hud = new Hud({
       onStart: () => {
+        this.dailyMode = false;
+        this.enterFullscreen();
+        this.requestLock();
+      },
+      onDailyStart: () => {
+        this.dailyMode = true;
         this.enterFullscreen();
         this.requestLock();
       },
@@ -129,7 +154,6 @@ export class Game {
       onShopTab: () => this.audio.uiClick(),
       onShowBoard: () => this.showBoard(),
       onHideBoard: () => this.hideBoard(),
-      onDraftPick: (id) => this.pickDraft(id),
     });
     this.hud.setSensitivity(
       Math.round(DEFAULT_SENSITIVITY / SENSITIVITY_SCALE)
@@ -187,6 +211,24 @@ export class Game {
       () => this.toggleMusic()
     );
     this.updateMusicLabel();
+
+    // 作弊面板按钮(入口隐藏:↑↑↓↓←→←→BA)
+    for (const btn of document.querySelectorAll('[data-dbg]')) {
+      const el = btn as HTMLElement;
+      el.addEventListener('click', () => this.debugAction(el.dataset.dbg ?? ''));
+    }
+    (document.getElementById('btn-debug-close') as HTMLElement).addEventListener(
+      'click',
+      () => this.closeDebug()
+    );
+    // 点击面板空白处关闭(与暂停界面一致,也保证关闭时拿到用户手势用于指针锁定)
+    (document.getElementById('overlay-debug') as HTMLElement).addEventListener(
+      'click',
+      (e) => {
+        if ((e.target as HTMLElement).closest('button, input, label')) return;
+        this.closeDebug();
+      }
+    );
     this.hud.setOverlay('start');
     this.hud.setShowHud(false);
 
@@ -241,15 +283,39 @@ export class Game {
       this.hud.setOverlay('none');
       this.blurActiveElement();
       this.touchControls?.setVisible(true);
+    } else if (this.state === 'debug') {
+      // 从作弊面板返回战局
+      this.state = 'playing';
+      this.hud.setOverlay('none');
+      this.blurActiveElement();
+      this.touchControls?.setVisible(true);
     }
   }
 
   private beginPlay(): void {
     this.resetRun();
+
+    // B4:场地布局 — 普通模式随机换图,每日挑战按日期种子固定
+    if (this.dailyMode) {
+      const seed = hashString(todayKey());
+      this.enemies.setRng(mulberry32(seed));
+      this.arena.setLayout(seed % ARENA_LAYOUT_NAMES.length);
+    } else {
+      this.enemies.setRng(null);
+      let idx = Math.floor(Math.random() * ARENA_LAYOUT_NAMES.length);
+      if (idx === this.lastLayout) idx = (idx + 1) % ARENA_LAYOUT_NAMES.length;
+      this.lastLayout = idx;
+      this.arena.setLayout(idx);
+    }
+
     this.state = 'playing';
     this.hud.setOverlay('none');
     this.hud.setShowHud(true);
-    this.hud.waveBanner('准备战斗');
+    this.hud.waveBanner(
+      this.dailyMode
+        ? `每日挑战 · ${this.arena.layoutName}`
+        : `准备战斗 · ${this.arena.layoutName}`
+    );
     this.blurActiveElement();
     this.touchControls?.setVisible(true);
   }
@@ -292,35 +358,143 @@ export class Game {
     // 桌面端界面在重新锁定成功后才关闭(见 onPointerLockChange);触屏在 requestLock 内直接恢复
   }
 
-  // ---------------- A1:波次抽卡 ----------------
+  // ---------------- 强化模块(波次清除自动发放) ----------------
 
-  private startDraft(): void {
-    if (this.state !== 'playing') return;
-    this.state = 'draft';
-    this.firing = false;
-    this.keys.clear();
-    this.touchControls?.setVisible(false);
-    if (document.pointerLockElement) document.exitPointerLock();
-    this.hud.renderDraft(pickDraftCards(3));
-    this.hud.setOverlay('draft');
-  }
-
-  private pickDraft(id: string): void {
-    if (this.state !== 'draft') return;
-    this.buffs[id] = (this.buffs[id] ?? 0) + 1;
-    if (id === 'maxhp') {
+  private grantRandomBuff(): void {
+    const def = randomBuff(() => this.enemies.nextRandom());
+    this.buffs[def.id] = (this.buffs[def.id] ?? 0) + 1;
+    if (def.id === 'maxhp') {
       this.player.maxHp += 20;
       this.player.heal(20);
     }
     this.applyBuffs();
     this.audio.upgrade();
-    const def = BUFF_DEFS.find((d) => d.id === id);
-    if (def) this.floatTextAtView(`${def.icon} ${def.name}`, '#6ff7d2');
-    this.state = 'playing';
-    this.hud.setOverlay('none');
+    const count = this.buffs[def.id];
+    this.floatTextAtView(
+      `${def.icon} 获得强化:${def.name}${count > 1 ? ` ×${count}` : ''}`,
+      '#6ff7d2'
+    );
+  }
+
+  // ---------------- 作弊面板(隐藏入口:↑↑↓↓←→←→BA) ----------------
+
+  private openDebug(): void {
+    const s = this.state;
+    if (
+      s !== 'menu' &&
+      s !== 'paused' &&
+      s !== 'playing' &&
+      s !== 'shop' &&
+      s !== 'dead'
+    )
+      return;
+    this.debugReturn = s;
+    this.state = 'debug';
+    this.firing = false;
+    this.keys.clear();
+    if (document.pointerLockElement) document.exitPointerLock();
+    this.touchControls?.setVisible(false);
+    const waveInput = document.getElementById(
+      'dbg-wave'
+    ) as HTMLInputElement | null;
+    if (waveInput) waveInput.value = String(Math.max(1, this.enemies.wave + 1));
+    this.hud.setOverlay('debug');
+    this.hud.debugMessage('');
+  }
+
+  private closeDebug(): void {
+    if (this.state !== 'debug') return;
+    this.audio.uiClick();
+    const back = this.debugReturn;
     this.blurActiveElement();
-    this.touchControls?.setVisible(true);
-    this.requestLock();
+    if (back === 'playing') {
+      // 重新锁定指针后由 applyLockSuccess 恢复战局
+      this.requestLock();
+    } else {
+      this.state = back;
+      this.hud.setOverlay(
+        back === 'dead' ? 'dead' : back === 'shop' ? 'shop' : back === 'paused' ? 'pause' : 'start'
+      );
+      this.touchControls?.setVisible(false);
+    }
+  }
+
+  private debugAction(action: string): void {
+    const hasRun =
+      this.debugReturn === 'playing' ||
+      this.debugReturn === 'paused' ||
+      this.debugReturn === 'shop';
+    const needRun = (): boolean => {
+      if (hasRun) return true;
+      this.hud.debugMessage('请先开始游戏(或使用"跳转"直接开局)');
+      this.audio.deny();
+      return false;
+    };
+
+    switch (action) {
+      case 'jump':
+      case 'next': {
+        this.audio.uiClick();
+        let n = this.enemies.wave + 1;
+        if (action === 'jump') {
+          const input = document.getElementById(
+            'dbg-wave'
+          ) as HTMLInputElement | null;
+          n = Math.max(1, Math.min(99, Math.floor(Number(input?.value)) || n));
+        }
+        if (this.debugReturn === 'menu' || this.debugReturn === 'dead') {
+          // 直接开一局并跳到目标波次
+          this.beginPlay();
+          this.enemies.debugStartWave(n);
+          this.requestLock();
+        } else {
+          this.enemies.debugStartWave(n);
+          this.closeDebug();
+        }
+        break;
+      }
+      case 'credits': {
+        if (!needRun()) break;
+        this.credits += 2000;
+        this.audio.purchase();
+        this.hud.debugMessage('+2000 积分');
+        break;
+      }
+      case 'unlock': {
+        if (!needRun()) break;
+        for (const def of WEAPON_DEFS) this.ownedWeapons.add(def.id);
+        this.audio.purchase();
+        this.hud.debugMessage('已解锁全部武器(商店可直接购买)');
+        break;
+      }
+      case 'god': {
+        this.godMode = !this.godMode;
+        this.hud.setDebugGod(this.godMode);
+        this.audio.uiClick();
+        this.hud.debugMessage(this.godMode ? '无敌已开启' : '无敌已关闭');
+        break;
+      }
+      case 'clear': {
+        if (!needRun()) break;
+        for (const e of [...this.enemies.enemies]) {
+          this.enemies.applyDamage(e, 1e9);
+        }
+        this.enemies.debugClearQueue();
+        this.audio.explosion();
+        this.hud.debugMessage('已清场');
+        break;
+      }
+      case 'heal': {
+        if (!needRun()) break;
+        this.player.hp = this.player.maxHp;
+        this.weapon.ammo = this.weapon.def.magSize;
+        this.audio.pickup();
+        this.hud.debugMessage('生命与弹药已补满');
+        break;
+      }
+      default:
+        break;
+    }
   }
 
   private applyBuffs(): void {
@@ -373,7 +547,20 @@ export class Game {
     this.touchControls?.setVisible(false);
     document.exitPointerLock();
     this.audio.explosion();
-    this.hud.finalScore(this.score, this.enemies.wave);
+
+    // B3:每日挑战本地最佳成绩
+    let dailyInfo: string | undefined;
+    if (this.dailyMode) {
+      const key = `sfsf-daily-${todayKey()}`;
+      const prev = Number(localStorage.getItem(key) ?? 0);
+      if (this.score > prev) {
+        localStorage.setItem(key, String(this.score));
+        dailyInfo = prev > 0 ? `刷新今日最佳!原最佳 ${prev}` : '今日最佳成绩已记录';
+      } else {
+        dailyInfo = `今日最佳 ${prev}`;
+      }
+    }
+    this.hud.finalScore(this.score, this.enemies.wave, dailyInfo);
     this.hud.setOverlay('dead');
     this.submitScoreAsync();
   }
@@ -592,6 +779,10 @@ export class Game {
         return 220 + wave * 20;
       case 'kamikaze':
         return 120 + wave * 12;
+      case 'sentinel':
+        return 160 + wave * 14;
+      case 'splitter':
+        return 180 + wave * 16;
       case 'boss':
         return 1000 + wave * 100;
       default:
@@ -604,6 +795,7 @@ export class Game {
   private wireEnemyCallbacks(): void {
     this.enemies.onPlayerDamage = (damage) => {
       if (this.state !== 'playing') return;
+      if (this.godMode) return;
       if (this.shieldTime > 0) {
         this.audio.uiClick();
         return;
@@ -659,7 +851,15 @@ export class Game {
       this.credits += bonus;
       this.audio.waveClear();
       this.hud.waveBanner(`波次清除 +${bonus}`);
-      this.startDraft();
+      this.grantRandomBuff();
+    };
+
+    this.enemies.onBossEnrage = () => {
+      this.audio.bossSpawn();
+      this.player.addShake();
+      this.hud.damageFlash();
+      this.hud.waveBanner('BOSS 狂暴!');
+      this.floatTextAtView('BOSS 进入二阶段:移速与射速提升', '#ff5d7a');
     };
 
     this.enemies.onWaveModifier = (mod) => {
@@ -715,6 +915,15 @@ export class Game {
   private onKeyDown = (e: KeyboardEvent): void => {
     this.keys.add(e.code);
 
+    // 隐藏作弊面板入口:↑↑↓↓←→←→BA(输入昵称时不触发)
+    const activeTag = (document.activeElement as HTMLElement | null)?.tagName;
+    if (activeTag !== 'INPUT') this.handleKonami(e.code);
+
+    if (e.code === 'Escape' && this.state === 'debug') {
+      this.closeDebug();
+      return;
+    }
+
     if (e.code === 'Space') {
       e.preventDefault();
       if (this.state === 'playing' && this.player.jump()) {
@@ -728,6 +937,8 @@ export class Game {
     }
 
     if (e.code === 'KeyB') {
+      // 作弊码序列以 ...BA 结尾,输入进行中不触发商店
+      if (this.konamiIdx > 0) return;
       if (this.state === 'playing') this.openShop();
       else if (this.state === 'shop') this.closeShop();
     }
@@ -760,6 +971,20 @@ export class Game {
   private onKeyUp = (e: KeyboardEvent): void => {
     this.keys.delete(e.code);
   };
+
+  private handleKonami(code: string): void {
+    const seq = Game.KONAMI;
+    if (code === seq[this.konamiIdx]) {
+      this.konamiIdx++;
+      if (this.konamiIdx === seq.length) {
+        this.konamiIdx = 0;
+        if (this.state === 'debug') this.closeDebug();
+        else this.openDebug();
+      }
+    } else {
+      this.konamiIdx = code === seq[0] ? 1 : 0;
+    }
+  }
 
   private onBlur = (): void => {
     this.keys.clear();

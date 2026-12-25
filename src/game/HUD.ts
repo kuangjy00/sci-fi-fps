@@ -6,7 +6,7 @@ import {
   ItemId,
 } from './Weapons';
 import { EnemyKind } from './Enemy';
-import { BuffDef, WaveModifier } from './Buffs';
+import { WaveModifier } from './Buffs';
 import { RadarBlip, DropPos } from './EnemyManager';
 import { RADAR_RANGE } from './constants';
 import {
@@ -23,7 +23,7 @@ export type OverlayName =
   | 'dead'
   | 'shop'
   | 'board'
-  | 'draft'
+  | 'debug'
   | 'none';
 export type ShopTab = 'weapons' | 'upgrades' | 'items';
 
@@ -66,6 +66,7 @@ export interface ShopData {
 
 export interface HudCallbacks {
   onStart: () => void;
+  onDailyStart: () => void;
   onRestart: () => void;
   onResume: () => void;
   onShopClose: () => void;
@@ -79,7 +80,6 @@ export interface HudCallbacks {
   onShopTab: () => void;
   onShowBoard: () => void;
   onHideBoard: () => void;
-  onDraftPick: (id: string) => void;
 }
 
 function escapeHtml(text: string): string {
@@ -96,6 +96,8 @@ const RADAR_COLORS: Record<EnemyKind, string> = {
   tank: '#ff8c42',
   kamikaze: '#6dff5e',
   boss: '#b46bff',
+  sentinel: '#7df3ff',
+  splitter: '#4ecdc4',
 };
 
 export class Hud {
@@ -127,7 +129,7 @@ export class Hud {
   private radarCtx = (document.getElementById('radar') as HTMLCanvasElement).getContext('2d')!;
 
   private overlays: Record<
-    'start' | 'pause' | 'dead' | 'shop' | 'board' | 'draft',
+    'start' | 'pause' | 'dead' | 'shop' | 'board' | 'debug',
     HTMLElement
   > = {
     start: document.getElementById('overlay-start') as HTMLElement,
@@ -135,11 +137,14 @@ export class Hud {
     dead: document.getElementById('overlay-dead') as HTMLElement,
     shop: document.getElementById('overlay-shop') as HTMLElement,
     board: document.getElementById('overlay-board') as HTMLElement,
-    draft: document.getElementById('overlay-draft') as HTMLElement,
+    debug: document.getElementById('overlay-debug') as HTMLElement,
   };
 
-  private draftGrid = document.getElementById('draft-grid') as HTMLElement;
   private modPill = document.getElementById('mod-pill') as HTMLElement;
+  private debugMessageEl = document.getElementById(
+    'debug-message'
+  ) as HTMLElement;
+  private dbgGodBtn = document.getElementById('dbg-god') as HTMLElement;
 
   private boardList = document.getElementById('board-list') as HTMLElement;
   private itemNameInput = document.getElementById(
@@ -181,6 +186,13 @@ export class Hud {
       (e) => {
         e.stopPropagation();
         callbacks.onStart();
+      }
+    );
+    (document.getElementById('btn-daily') as HTMLElement).addEventListener(
+      'click',
+      (e) => {
+        e.stopPropagation();
+        callbacks.onDailyStart();
       }
     );
     (document.getElementById('btn-restart') as HTMLElement).addEventListener(
@@ -278,25 +290,6 @@ export class Hud {
     };
     this.sensStart.addEventListener('input', () => sensHandler(this.sensStart));
     this.sensPause.addEventListener('input', () => sensHandler(this.sensPause));
-
-    this.draftGrid.addEventListener('click', (e) => {
-      const card = (e.target as HTMLElement).closest(
-        '.draft-card'
-      ) as HTMLElement | null;
-      if (card?.dataset.id) callbacks.onDraftPick(card.dataset.id);
-    });
-  }
-
-  renderDraft(cards: BuffDef[]): void {
-    this.draftGrid.innerHTML = cards
-      .map(
-        (c) => `<div class="draft-card" data-id="${c.id}">
-          <div class="dc-icon">${c.icon}</div>
-          <h3>${c.name}</h3>
-          <p>${c.desc}</p>
-        </div>`
-      )
-      .join('');
   }
 
   setModifier(mod: WaveModifier | null): void {
@@ -459,9 +452,22 @@ export class Hud {
     ctx.restore();
   }
 
-  finalScore(score: number, wave: number): void {
+  finalScore(score: number, wave: number, dailyInfo?: string): void {
     this.finalStats.innerHTML =
-      `最终得分 <b>${score}</b><br>坚持到第 <b>${wave}</b> 波`;
+      `最终得分 <b>${score}</b><br>坚持到第 <b>${wave}</b> 波` +
+      (dailyInfo ? `<br><span style="color:#ffd166">${dailyInfo}</span>` : '');
+  }
+
+  debugMessage(text: string): void {
+    window.clearTimeout(this.shopMsgTimeout);
+    this.debugMessageEl.textContent = text;
+    this.shopMsgTimeout = window.setTimeout(() => {
+      this.debugMessageEl.textContent = '';
+    }, 2500);
+  }
+
+  setDebugGod(on: boolean): void {
+    this.dbgGodBtn.textContent = `无敌:${on ? '开' : '关'}`;
   }
 
   scoreRank(rank: number): void {

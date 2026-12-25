@@ -6,7 +6,74 @@ export interface Arena {
   obstacles: Obstacle[];
   spawnPoints: THREE.Vector3[];
   collidables: THREE.Object3D[];
+  /** 当前场地名称(飘字/横幅用)。 */
+  layoutName: string;
+  /** B4:切换掩体布局。obstacles/collidables 数组本体保持引用不变。 */
+  setLayout(index: number): void;
 }
+
+/** B4:多套场地布局。x, z, sizeX, sizeZ, height;避开玩家出生点 (0,16) 附近。 */
+const COVER_LAYOUTS: { name: string; covers: [number, number, number, number, number][] }[] = [
+  {
+    name: '经典阵',
+    covers: [
+      [-9, -9, 3.2, 1.2, 1.5],
+      [9, -9, 3.2, 1.2, 1.5],
+      [-9, 9, 3.2, 1.2, 1.5],
+      [9, 9, 3.2, 1.2, 1.5],
+      [-4.5, 0, 1.2, 3.2, 1.5],
+      [4.5, 0, 1.2, 3.2, 1.5],
+      [0, -12.5, 2.2, 2.2, 1.5],
+      [0, 12.5, 2.2, 2.2, 1.5],
+      [0, 0, 2, 2, 2.4],
+    ],
+  },
+  {
+    name: '交叉走廊',
+    covers: [
+      [-10, -7, 1.2, 10, 1.5],
+      [10, -7, 1.2, 10, 1.5],
+      [-10, 7, 1.2, 10, 1.5],
+      [10, 7, 1.2, 10, 1.5],
+      [0, -11, 8, 1.2, 1.5],
+      [0, 8.5, 8, 1.2, 1.5],
+      [-5, 0, 2.2, 2.2, 1.5],
+      [5, 0, 2.2, 2.2, 1.5],
+    ],
+  },
+  {
+    name: '柱阵',
+    covers: [
+      [-6, -6, 2.4, 2.4, 2.8],
+      [6, -6, 2.4, 2.4, 2.8],
+      [-6, 6, 2.4, 2.4, 2.8],
+      [6, 6, 2.4, 2.4, 2.8],
+      [-13, 0, 2, 2, 1.5],
+      [13, 0, 2, 2, 1.5],
+      [0, -14, 2, 2, 1.5],
+      [0, 10, 2, 2, 1.5],
+      [-13, -13, 3, 1.2, 1.5],
+      [13, 13, 3, 1.2, 1.5],
+    ],
+  },
+  {
+    name: '环形堡垒',
+    covers: [
+      [8, 0, 2.6, 2.6, 2.2],
+      [-8, 0, 2.6, 2.6, 2.2],
+      [0, 8, 2.6, 2.6, 2.2],
+      [5.7, 5.7, 2.2, 2.2, 1.5],
+      [-5.7, 5.7, 2.2, 2.2, 1.5],
+      [5.7, -5.7, 2.2, 2.2, 1.5],
+      [-5.7, -5.7, 2.2, 2.2, 1.5],
+      [0, -13, 2.2, 2.2, 1.5],
+      [14, 14, 3.2, 1.2, 1.5],
+      [-14, -14, 3.2, 1.2, 1.5],
+    ],
+  },
+];
+
+export const ARENA_LAYOUT_NAMES: string[] = COVER_LAYOUTS.map((l) => l.name);
 
 export function buildArena(scene: THREE.Scene): Arena {
   const H = ARENA_HALF;
@@ -108,59 +175,69 @@ export function buildArena(scene: THREE.Scene): Arena {
     scene.add(mesh);
   }
 
-  // ---------- 掩体 ----------
+  // 记录静态部分长度,setLayout 时截断后重建掩体
+  const wallObstacleCount = obstacles.length;
+  const wallCollidableCount = collidables.length;
+
   const coverMat = new THREE.MeshStandardMaterial({
     color: 0x232d3d,
     roughness: 0.6,
     metalness: 0.5,
   });
   const coverTopMat = new THREE.MeshBasicMaterial({ color: 0x18b8a0 });
+  const coverGroup = new THREE.Group();
+  scene.add(coverGroup);
 
-  const covers: [number, number, number, number, number][] = [
-    // x, z, sizeX, sizeZ, height
-    [-9, -9, 3.2, 1.2, 1.5],
-    [9, -9, 3.2, 1.2, 1.5],
-    [-9, 9, 3.2, 1.2, 1.5],
-    [9, 9, 3.2, 1.2, 1.5],
-    [-4.5, 0, 1.2, 3.2, 1.5],
-    [4.5, 0, 1.2, 3.2, 1.5],
-    [0, -12.5, 2.2, 2.2, 1.5],
-    [0, 12.5, 2.2, 2.2, 1.5],
-    [0, 0, 2, 2, 2.4],
-  ];
+  const arena: Arena = {
+    obstacles,
+    collidables,
+    layoutName: COVER_LAYOUTS[0].name,
+    spawnPoints: [
+      new THREE.Vector3(-17, 0, -17),
+      new THREE.Vector3(17, 0, -17),
+      new THREE.Vector3(-17, 0, 17),
+      new THREE.Vector3(17, 0, 17),
+      new THREE.Vector3(0, 0, -17),
+      new THREE.Vector3(0, 0, 17),
+      new THREE.Vector3(-17, 0, 0),
+      new THREE.Vector3(17, 0, 0),
+    ],
+    setLayout(index: number): void {
+      const n = COVER_LAYOUTS.length;
+      const idx = ((Math.floor(index) % n) + n) % n;
+      for (const child of [...coverGroup.children]) {
+        coverGroup.remove(child);
+        const mesh = child as THREE.Mesh;
+        mesh.geometry?.dispose();
+      }
+      obstacles.length = wallObstacleCount;
+      collidables.length = wallCollidableCount;
 
-  for (const [cx, cz, sx, sz, ch] of covers) {
-    const geo = new THREE.BoxGeometry(sx, ch, sz);
-    const mesh = new THREE.Mesh(geo, coverMat);
-    mesh.position.set(cx, ch / 2, cz);
-    scene.add(mesh);
-    collidables.push(mesh);
+      const layout = COVER_LAYOUTS[idx];
+      arena.layoutName = layout.name;
+      for (const [cx, cz, sx, sz, ch] of layout.covers) {
+        const geo = new THREE.BoxGeometry(sx, ch, sz);
+        const mesh = new THREE.Mesh(geo, coverMat);
+        mesh.position.set(cx, ch / 2, cz);
+        coverGroup.add(mesh);
+        collidables.push(mesh);
 
-    const topGeo = new THREE.BoxGeometry(sx * 0.96, 0.05, sz * 0.96);
-    const top = new THREE.Mesh(topGeo, coverTopMat);
-    top.position.set(cx, ch + 0.026, cz);
-    scene.add(top);
+        const topGeo = new THREE.BoxGeometry(sx * 0.96, 0.05, sz * 0.96);
+        const top = new THREE.Mesh(topGeo, coverTopMat);
+        top.position.set(cx, ch + 0.026, cz);
+        coverGroup.add(top);
 
-    obstacles.push({
-      minX: cx - sx / 2,
-      maxX: cx + sx / 2,
-      minZ: cz - sz / 2,
-      maxZ: cz + sz / 2,
-      height: ch,
-    });
-  }
+        obstacles.push({
+          minX: cx - sx / 2,
+          maxX: cx + sx / 2,
+          minZ: cz - sz / 2,
+          maxZ: cz + sz / 2,
+          height: ch,
+        });
+      }
+    },
+  };
 
-  // ---------- 出生点(地图边缘) ----------
-  const spawnPoints: THREE.Vector3[] = [
-    new THREE.Vector3(-17, 0, -17),
-    new THREE.Vector3(17, 0, -17),
-    new THREE.Vector3(-17, 0, 17),
-    new THREE.Vector3(17, 0, 17),
-    new THREE.Vector3(0, 0, -17),
-    new THREE.Vector3(0, 0, 17),
-    new THREE.Vector3(-17, 0, 0),
-    new THREE.Vector3(17, 0, 0),
-  ];
-
-  return { obstacles, spawnPoints, collidables };
+  arena.setLayout(0);
+  return arena;
 }

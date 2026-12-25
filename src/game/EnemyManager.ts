@@ -58,6 +58,7 @@ export class EnemyManager {
   ) => void = () => {};
   onExplosion: (strength: number) => void = () => {};
   onWaveModifier: (mod: WaveModifier | null) => void = () => {};
+  onBossEnrage: (enemy: Enemy) => void = () => {};
 
   /** A2:当前波次修饰符。 */
   private mod: WaveModifier | null = null;
@@ -65,6 +66,16 @@ export class EnemyManager {
   /** A1:抽卡 buff 带来的掉落/拾取倍率,由 Game 设置。 */
   dropBonusMul = 1;
   pickupMul = 1;
+  /** 每日挑战注入的确定性随机源;平时为 Math.random。 */
+  private rng: () => number = Math.random;
+
+  setRng(rng: (() => number) | null): void {
+    this.rng = rng ?? Math.random;
+  }
+
+  nextRandom(): number {
+    return this.rng();
+  }
 
   get rewardMul(): number {
     return this.mod?.rewardMul ?? 1;
@@ -100,6 +111,9 @@ export class EnemyManager {
       const pos = enemy.group.position.clone();
       this.removeEnemy(enemy);
       this.explodeAt(pos, enemy.stats, 1);
+    },
+    enrage: (enemy) => {
+      this.onBossEnrage(enemy);
     },
   };
 
@@ -234,6 +248,11 @@ export class EnemyManager {
       // 被击毁时也会爆炸,近身击杀有风险
       this.explodeAt(pos, stats, 0.6);
     }
+    if (kind === 'splitter') {
+      // B1:死亡分裂成两只小侦察兵
+      this.spawnSplitterChild(pos);
+      this.spawnSplitterChild(pos);
+    }
     if (kind === 'boss') {
       this.effects.addExplosion(new THREE.Vector3(pos.x, 1.5, pos.z), 6);
       this.onExplosion(1);
@@ -253,7 +272,7 @@ export class EnemyManager {
 
   private startWave(n: number): void {
     this.wave = n;
-    this.mod = pickWaveModifier(n, this.lastModId);
+    this.mod = pickWaveModifier(n, this.lastModId, this.rng);
     this.lastModId = this.mod?.id ?? '';
     this.spawnQueue = this.buildWaveQueue(n);
     this.spawnTimer = 0;
@@ -261,6 +280,21 @@ export class EnemyManager {
     this.onIntermission(0);
     this.onWaveStart(n);
     this.onWaveModifier(this.mod);
+  }
+
+  /** 调试面板:清掉当前敌人并直接跳到第 n 波。 */
+  debugStartWave(n: number): void {
+    for (const e of [...this.enemies]) e.dispose();
+    this.enemies = [];
+    for (const p of this.projectiles) this.scene.remove(p.mesh);
+    this.projectiles = [];
+    this.startWave(Math.max(1, Math.min(99, Math.floor(n))));
+  }
+
+  /** 调试面板:清空出场队列。 */
+  debugClearQueue(): void {
+    this.spawnQueue = [];
+    if (this.phase === 'spawning') this.phase = 'combat';
   }
 
   private buildWaveQueue(n: number): EnemyKind[] {
@@ -284,13 +318,20 @@ export class EnemyManager {
       if (n >= 4)
         for (let i = 0; i < Math.round(Math.floor(n / 4) * cm); i++)
           q.push('kamikaze');
+      // B1:第 5 波起加入狙击兵,第 8 波起加入分裂体
+      if (n >= 5)
+        for (let i = 0; i < Math.round(Math.floor(n / 4) * cm); i++)
+          q.push('sentinel');
+      if (n >= 7)
+        for (let i = 0; i < Math.round(Math.floor((n - 5) / 3) * cm); i++)
+          q.push('splitter');
       for (let i = 0; i < (this.mod?.extraKamikaze ?? 0); i++)
         q.push('kamikaze');
     }
 
     // 打乱出场顺序
     for (let i = q.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
+      const j = Math.floor(this.rng() * (i + 1));
       [q[i], q[j]] = [q[j], q[i]];
     }
     return q;
@@ -360,6 +401,42 @@ export class EnemyManager {
           explodes: true,
           explodeRadius: 2.3,
         };
+      case 'sentinel':
+        // B1:狙击兵 — 远程高伤,始终与玩家保持距离
+        return {
+          kind,
+          hp: 14 + wave * 5,
+          speed: Math.min(2.0 + wave * 0.15, 3.2),
+          damage: 14 + Math.round(wave * 1.5),
+          fireInterval: 2.8,
+          projectileSpeed: 16,
+          projScale: 0.7,
+          fireRange: 32,
+          radius: 0.5,
+          scale: 0.85,
+          stopDistance: 22,
+          melee: false,
+          explodes: false,
+          explodeRadius: 0,
+        };
+      case 'splitter':
+        // B1:分裂体 — 近战中型,死亡时裂成两只小侦察兵
+        return {
+          kind,
+          hp: 30 + wave * 10,
+          speed: Math.min(2.2 + wave * 0.15, 3.4),
+          damage: 10 + wave,
+          fireInterval: 0,
+          projectileSpeed: 0,
+          projScale: 0,
+          fireRange: 0,
+          radius: 0.7,
+          scale: 1.15,
+          stopDistance: 0,
+          melee: true,
+          explodes: false,
+          explodeRadius: 0,
+        };
       case 'boss':
         return {
           kind,
@@ -426,6 +503,25 @@ export class EnemyManager {
     enemy.dispose();
   }
 
+  private spawnSplitterChild(pos: THREE.Vector3): void {
+    const stats = this.buildStats('scout', this.wave);
+    stats.hp = Math.round(stats.hp * 0.6);
+    stats.damage = Math.round(stats.damage * 0.7);
+    stats.scale = 0.6;
+    stats.radius = 0.35;
+    const spawn = new THREE.Vector3(
+      pos.x + (this.rng() - 0.5) * 1.6,
+      0,
+      pos.z + (this.rng() - 0.5) * 1.6
+    );
+    const enemy = new Enemy(spawn, stats);
+    enemy.group.traverse((obj) => {
+      obj.userData.enemy = enemy;
+    });
+    this.scene.add(enemy.group);
+    this.enemies.push(enemy);
+  }
+
   private updateEnemies(
     dt: number,
     playerPos: THREE.Vector3,
@@ -470,7 +566,7 @@ export class EnemyManager {
       return;
     }
     const dm = (this.mod?.dropMul ?? 1) * this.dropBonusMul;
-    const roll = Math.random();
+    const roll = this.rng();
     if (roll < 0.13 * dm) {
       this.spawnDrop('health', 25, pos);
     } else if (roll < 0.27 * dm) {
@@ -531,9 +627,9 @@ export class EnemyManager {
     stats: EnemyStats
   ): void {
     const dir = new THREE.Vector3().subVectors(to, from).normalize();
-    dir.x += (Math.random() - 0.5) * 0.03;
-    dir.y += (Math.random() - 0.5) * 0.02;
-    dir.z += (Math.random() - 0.5) * 0.03;
+    dir.x += (this.rng() - 0.5) * 0.03;
+    dir.y += (this.rng() - 0.5) * 0.02;
+    dir.z += (this.rng() - 0.5) * 0.03;
     dir.normalize();
 
     const matKey =
