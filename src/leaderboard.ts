@@ -54,6 +54,7 @@ export async function fetchTop(): Promise<ScoreEntry[] | null> {
   try {
     const res = await fetch(`${apiBase()}/api/leaderboard`, {
       headers: { Accept: 'application/json' },
+      cache: 'no-store',
     });
     if (!res.ok) return null;
     const data = (await res.json()) as { entries?: ScoreEntry[] };
