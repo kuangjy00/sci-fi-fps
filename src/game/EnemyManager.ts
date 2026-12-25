@@ -4,13 +4,26 @@ import { Effects } from './Effects';
 import { Arena } from './Arena';
 import { ARENA_HALF, WALL_HEIGHT } from './constants';
 import { pointInsideObstacle } from './collision';
-import { WaveModifier, pickWaveModifier } from './Buffs';
+import { WaveModifier, pickWaveModifier, mulberry32 } from './Buffs';
+import {
+  MissionSystem,
+  MissionType,
+  MissionSnapshot,
+  pickMission,
+} from './Mission';
 
 interface Projectile {
   mesh: THREE.Mesh;
   vel: THREE.Vector3;
   damage: number;
   life: number;
+}
+
+/** M3:编队出场条目 — pause 为该敌前的停顿(制造喘息/爆发节奏),side 决定包抄方向。 */
+interface SpawnEntry {
+  kind: EnemyKind;
+  pause: number;
+  side: 'far' | 'flank';
 }
 
 interface Drop {
@@ -59,10 +72,19 @@ export class EnemyManager {
   onExplosion: (strength: number) => void = () => {};
   onWaveModifier: (mod: WaveModifier | null) => void = () => {};
   onBossEnrage: (enemy: Enemy) => void = () => {};
+  /** M3:任务事件开始/结束(奖励结算在 Game 侧)。 */
+  onMissionStart: (type: MissionType) => void = () => {};
+  onMissionEnd: (type: MissionType, success: boolean, reason: string) => void =
+    () => {};
 
   /** A2:当前波次修饰符。 */
   private mod: WaveModifier | null = null;
   private lastModId = '';
+  /** M3:任务系统与触发记录。 */
+  private mission: MissionSystem;
+  private lastMissionType: MissionType | null = null;
+  /** M3:每日挑战的种子;为 null 时任务类型用普通随机源。 */
+  private missionSeed: number | null = null;
   /** A1:抽卡 buff 带来的掉落/拾取倍率,由 Game 设置。 */
   dropBonusMul = 1;
   pickupMul = 1;
@@ -93,10 +115,12 @@ export class EnemyManager {
   private creditGeo: THREE.OctahedronGeometry;
   private creditMat: THREE.MeshBasicMaterial;
 
-  private spawnQueue: EnemyKind[] = [];
+  private spawnQueue: SpawnEntry[] = [];
   private spawnTimer = 0;
   private lastPlayerX = 0;
   private lastPlayerZ = 0;
+  /** M3:最近一帧的场地引用(任务生成敌人时取出生点)。 */
+  private arenaRef: Arena | null = null;
   private phase: 'idle' | 'spawning' | 'combat' | 'intermission' = 'idle';
   private intermissionTimer = 0;
 
@@ -136,6 +160,25 @@ export class EnemyManager {
     });
     this.creditGeo = new THREE.OctahedronGeometry(0.26);
     this.creditMat = new THREE.MeshBasicMaterial({ color: 0xffd166 });
+
+    // M3:任务事件系统 — 生成/移除敌人复用本管理器,击杀事件回灌任务判定
+    this.mission = new MissionSystem(scene, {
+      buildStats: (kind, wave) => this.buildStats(kind, wave),
+      spawnEnemy: (stats) => this.spawnAtFarthest(stats),
+      removeEnemy: (e) => this.removeEnemy(e),
+    });
+    this.mission.onEnd = (info) =>
+      this.onMissionEnd(info.type, info.success, info.reason);
+  }
+
+  /** M3:每日挑战注入任务专用种子(按波次派生,保证可复现);null=普通随机。 */
+  setMissionSeed(seed: number | null): void {
+    this.missionSeed = seed;
+  }
+
+  /** M3:当前任务快照(HUD/雷达消费)。 */
+  get missionSnapshot(): MissionSnapshot | null {
+    return this.mission.snapshot();
   }
 
   get remaining(): number {
@@ -176,6 +219,8 @@ export class EnemyManager {
     this.spawnTimer = 0;
     this.mod = null;
     this.lastModId = '';
+    this.mission.debugAbort();
+    this.lastMissionType = null;
     this.dropBonusMul = 1;
     this.pickupMul = 1;
     this.phase = 'intermission';
@@ -187,6 +232,7 @@ export class EnemyManager {
   update(dt: number, playerPos: THREE.Vector3, arena: Arena): void {
     this.lastPlayerX = playerPos.x;
     this.lastPlayerZ = playerPos.z;
+    this.arenaRef = arena;
 
     switch (this.phase) {
       case 'intermission':
@@ -206,7 +252,8 @@ export class EnemyManager {
           this.enemies.length < cap
         ) {
           this.spawnOne(arena.spawnPoints);
-          this.spawnTimer = SPAWN_INTERVAL;
+          // M3:节奏停顿由下一条出场条目自带(前压密集/喘息/主力/包抄)
+          this.spawnTimer = this.spawnQueue[0]?.pause ?? 0;
         }
         if (this.spawnQueue.length === 0) this.phase = 'combat';
         this.updateEnemies(dt, playerPos, arena);
@@ -215,7 +262,9 @@ export class EnemyManager {
 
       case 'combat': {
         this.updateEnemies(dt, playerPos, arena);
-        if (this.enemies.length === 0) {
+        // M3:生存过载的增援属于本波,波次不能提前结算
+        if (this.enemies.length === 0 && !this.mission.blocksWaveEnd) {
+          this.mission.endWave();
           this.phase = 'intermission';
           this.intermissionTimer = INTERMISSION_TIME;
           this.onWaveClear(this.wave);
@@ -225,6 +274,14 @@ export class EnemyManager {
 
       case 'idle':
         break;
+    }
+
+    // M3:任务事件推进(仅在战斗相关阶段)
+    if (
+      this.mission.isActive &&
+      (this.phase === 'spawning' || this.phase === 'combat')
+    ) {
+      this.mission.update(dt, playerPos);
     }
 
     this.updateProjectiles(dt, playerPos, arena.obstacles);
@@ -238,6 +295,9 @@ export class EnemyManager {
     const kind = enemy.kind;
     const pos = enemy.group.position.clone();
     const stats = enemy.stats;
+
+    // M3:悬赏猎杀判定(先于移除,保证精英引用有效)
+    this.mission.notifyKill(enemy);
 
     this.effects.addDebris(pos, 0xff7744, kind === 'boss' ? 26 : 12);
     // M1:按敌人发光色的能量爆散 + 地面冲击环,击杀反馈更有辨识度
@@ -289,6 +349,18 @@ export class EnemyManager {
     this.onIntermission(0);
     this.onWaveStart(n);
     this.onWaveModifier(this.mod);
+    this.mission.debugAbort();
+    // M3:任务触发 — 每日挑战用「日期种子 ^ 波次」派生的独立 rng,完全可复现
+    const missionRng =
+      this.missionSeed !== null
+        ? mulberry32((this.missionSeed ^ Math.imul(n, 2654435761)) >>> 0)
+        : this.rng;
+    const type = pickMission(n, this.lastMissionType, missionRng);
+    if (type) {
+      this.lastMissionType = type;
+      this.mission.start(type, n);
+      this.onMissionStart(type);
+    }
   }
 
   /** 调试面板:清掉当前敌人并直接跳到第 n 波。 */
@@ -300,49 +372,90 @@ export class EnemyManager {
     this.startWave(Math.max(1, Math.min(99, Math.floor(n))));
   }
 
-  /** 调试面板:清空出场队列。 */
+  /** 调试面板:清空出场队列(进行中的任务静默终止,不弹失败)。 */
   debugClearQueue(): void {
     this.spawnQueue = [];
+    this.mission.debugAbort();
     if (this.phase === 'spawning') this.phase = 'combat';
   }
 
-  private buildWaveQueue(n: number): EnemyKind[] {
-    const q: EnemyKind[] = [];
+  /** M3:普通波编队改为三幕节奏 — 前压(快)→喘息→主力(混编)→喘息→收尾(侧翼包抄)。
+   * Boss 波保持原有均匀节奏。 */
+  private buildWaveQueue(n: number): SpawnEntry[] {
+    const shuffle = <T,>(arr: T[]): T[] => {
+      for (let i = arr.length - 1; i > 0; i--) {
+        const j = Math.floor(this.rng() * (i + 1));
+        [arr[i], arr[j]] = [arr[j], arr[i]];
+      }
+      return arr;
+    };
 
     if (n % 5 === 0) {
-      q.push('boss');
+      const q: SpawnEntry[] = [
+        { kind: 'boss', pause: 0, side: 'far' },
+      ];
       const escorts = 2 + Math.floor(n / 5);
       for (let i = 0; i < escorts; i++) {
-        q.push(i % 2 === 0 ? 'scout' : 'grunt');
+        q.push({
+          kind: i % 2 === 0 ? 'scout' : 'grunt',
+          pause: SPAWN_INTERVAL,
+          side: 'far',
+        });
       }
-    } else {
-      const cm = this.mod?.countMul ?? 1;
-      for (let i = 0; i < Math.round((3 + n) * cm); i++) q.push('grunt');
-      if (n >= 2)
-        for (let i = 0; i < Math.round(Math.floor(n / 2) * cm); i++)
-          q.push('scout');
-      if (n >= 3)
-        for (let i = 0; i < Math.round(Math.floor((n - 1) / 3) * cm); i++)
-          q.push('tank');
-      if (n >= 4)
-        for (let i = 0; i < Math.round(Math.floor(n / 4) * cm); i++)
-          q.push('kamikaze');
-      // B1:第 5 波起加入狙击兵,第 8 波起加入分裂体
-      if (n >= 5)
-        for (let i = 0; i < Math.round(Math.floor(n / 4) * cm); i++)
-          q.push('sentinel');
-      if (n >= 7)
-        for (let i = 0; i < Math.round(Math.floor((n - 5) / 3) * cm); i++)
-          q.push('splitter');
-      for (let i = 0; i < (this.mod?.extraKamikaze ?? 0); i++)
-        q.push('kamikaze');
+      return q;
     }
 
-    // 打乱出场顺序
-    for (let i = q.length - 1; i > 0; i--) {
-      const j = Math.floor(this.rng() * (i + 1));
-      [q[i], q[j]] = [q[j], q[i]];
-    }
+    const cm = this.mod?.countMul ?? 1;
+    const gruntCount = Math.round((3 + n) * cm);
+    const scoutCount = n >= 2 ? Math.round(Math.floor(n / 2) * cm) : 0;
+    const tankCount = n >= 3 ? Math.round(Math.floor((n - 1) / 3) * cm) : 0;
+    const kamikazeCount =
+      (n >= 4 ? Math.round(Math.floor(n / 4) * cm) : 0) +
+      (this.mod?.extraKamikaze ?? 0);
+    const sentinelCount =
+      n >= 5 ? Math.round(Math.floor(n / 4) * cm) : 0;
+    const splitterCount =
+      n >= 7 ? Math.round(Math.floor((n - 5) / 3) * cm) : 0;
+
+    // 幕一「前压」:侦察兵抢节奏,配少量步枪兵
+    const aGrunts = Math.ceil(gruntCount * 0.4);
+    const groupA: EnemyKind[] = [];
+    for (let i = 0; i < scoutCount; i++) groupA.push('scout');
+    for (let i = 0; i < aGrunts; i++) groupA.push('grunt');
+    shuffle(groupA);
+
+    // 幕二「主力」:剩余步枪兵 + 坦克 + 狙击兵,每第三只走侧翼
+    const groupB: EnemyKind[] = [];
+    for (let i = aGrunts; i < gruntCount; i++) groupB.push('grunt');
+    for (let i = 0; i < tankCount; i++) groupB.push('tank');
+    for (let i = 0; i < sentinelCount; i++) groupB.push('sentinel');
+    shuffle(groupB);
+
+    // 幕三「收尾」:自爆/分裂交替从侧翼包抄
+    const groupC: EnemyKind[] = [];
+    for (let i = 0; i < kamikazeCount; i++) groupC.push('kamikaze');
+    for (let i = 0; i < splitterCount; i++) groupC.push('splitter');
+    shuffle(groupC);
+
+    const q: SpawnEntry[] = [];
+    groupA.forEach((kind, i) =>
+      q.push({ kind, pause: i === 0 ? 0 : 0.32, side: 'far' })
+    );
+    groupB.forEach((kind, i) =>
+      q.push({
+        kind,
+        // 幕间喘息 2 秒;主力内部偶尔小顿挫,更有压迫感
+        pause: i === 0 ? 2.0 : i % 4 === 3 ? 1.0 : 0.6,
+        side: i % 3 === 2 ? 'flank' : 'far',
+      })
+    );
+    groupC.forEach((kind, i) =>
+      q.push({
+        kind,
+        pause: i === 0 ? 1.6 : 0.45,
+        side: i % 2 === 1 ? 'flank' : 'far',
+      })
+    );
     return q;
   }
 
@@ -484,26 +597,57 @@ export class EnemyManager {
   }
 
   private spawnOne(spawnPoints: THREE.Vector3[]): void {
-    const kind = this.spawnQueue.shift();
-    if (!kind) return;
+    const entry = this.spawnQueue.shift();
+    if (!entry) return;
+    const enemy = this.spawnEnemyAt(entry.side, this.buildStats(entry.kind, this.wave), spawnPoints);
+    this.enemies.push(enemy);
+  }
 
-    // 优先选择离玩家远的出生点
+  /** M3:按出生策略生成敌人 — far=最远出生点,flank=最近出生点(近身包抄)。 */
+  private spawnEnemyAt(
+    side: 'far' | 'flank',
+    stats: EnemyStats,
+    spawnPoints: THREE.Vector3[]
+  ): Enemy {
     let best = spawnPoints[0];
-    let bestDist = -1;
+    let bestDist = side === 'far' ? -1 : Infinity;
     for (const p of spawnPoints) {
       const d = Math.hypot(p.x - this.lastPlayerX, p.z - this.lastPlayerZ);
-      if (d > bestDist) {
+      if (side === 'far' ? d > bestDist : d < bestDist) {
         bestDist = d;
         best = p;
       }
     }
-
-    const enemy = new Enemy(best, this.buildStats(kind, this.wave));
+    const enemy = new Enemy(best, stats);
     enemy.group.traverse((obj) => {
       obj.userData.enemy = enemy;
     });
     this.scene.add(enemy.group);
+    return enemy;
+  }
+
+  /** M3:任务系统生成入口 — 用当前出生点策略生成指定属性敌人。 */
+  private spawnAtFarthest(stats: EnemyStats): Enemy {
+    const points = this.arenaRef?.spawnPoints ?? [new THREE.Vector3(0, 0, -17)];
+    const enemy = this.spawnEnemyAt('far', stats, points);
     this.enemies.push(enemy);
+    return enemy;
+  }
+
+  /** M3:范围伤害(能量桶爆炸),波及的敌人按玩家击杀结算。 */
+  damageArea(pos: THREE.Vector3, radius: number, damage: number): void {
+    for (const e of [...this.enemies]) {
+      const d = Math.hypot(
+        e.group.position.x - pos.x,
+        e.group.position.z - pos.z
+      );
+      if (d < radius + e.stats.radius) this.applyDamage(e, damage);
+    }
+  }
+
+  /** M3:在指定位置投放积分掉落(能量桶奖励)。 */
+  dropCredits(pos: THREE.Vector3, value: number): void {
+    this.spawnDrop('credit', value, pos);
   }
 
   private removeEnemy(enemy: Enemy): void {

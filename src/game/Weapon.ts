@@ -4,9 +4,12 @@ import { Enemy } from './Enemy';
 import { AudioSystem } from './Audio';
 import { WEAPON } from './constants';
 import { DEFAULT_WEAPON, WeaponDef, WEAPON_UPGRADE } from './Weapons';
+import { FieldProp } from './FieldProps';
 
 export interface HitInfo {
   enemy: Enemy | null;
+  /** M3:命中的场景道具(能量桶/补给舱),与 enemy 互斥。 */
+  prop: FieldProp | null;
   point: THREE.Vector3;
   damageMul: number;
   head: boolean;
@@ -402,6 +405,14 @@ export class Weapon {
         const enemy = this.findEnemy(isect.object);
         if (!enemy) {
           endPoint = isect.point.clone();
+          // M3:场景道具也可被子弹命中(能量桶可打爆,补给舱挡弹)
+          const prop = this.findProp(isect.object);
+          if (prop && prop.alive) {
+            this.effects.addSparks(endPoint, 0xffaa55, 5);
+            hits.push({ enemy: null, prop, point: endPoint, damageMul: 1, head: false });
+            if (++pierced >= pierce) break;
+            continue;
+          }
           this.effects.addSparks(endPoint, 0xffcc88, 4);
           break;
         }
@@ -409,6 +420,7 @@ export class Weapon {
         this.effects.addSparks(endPoint, 0x66eeff, 6);
         hits.push({
           enemy,
+          prop: null,
           point: endPoint,
           damageMul: this.falloffMul(camPos.distanceTo(endPoint)),
           head: isect.object.userData.head === true,
@@ -504,6 +516,15 @@ export class Weapon {
     let o: THREE.Object3D | null = obj;
     while (o) {
       if (o.userData.enemy) return o.userData.enemy as Enemy;
+      o = o.parent;
+    }
+    return null;
+  }
+
+  private findProp(obj: THREE.Object3D): FieldProp | null {
+    let o: THREE.Object3D | null = obj;
+    while (o) {
+      if (o.userData.prop) return o.userData.prop as FieldProp;
       o = o.parent;
     }
     return null;

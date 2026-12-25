@@ -15,6 +15,8 @@ import { Hud, ShopData, ShopUpgradeView } from './HUD';
 import { AudioSystem } from './Audio';
 import { TouchControls } from './TouchControls';
 import { randomBuff, hashString, mulberry32, todayKey } from './Buffs';
+import { FieldProps } from './FieldProps';
+import { MISSION_META } from './Mission';
 import {
   DEFAULT_WEAPON,
   getWeaponDef,
@@ -69,6 +71,8 @@ export class Game {
   private player = new Player();
   private weapon: Weapon;
   private enemies: EnemyManager;
+  /** M3:战场互动道具(能量桶/补给舱)。 */
+  private fieldProps: FieldProps;
 
   private state: GameState = 'menu';
   private score = 0;
@@ -198,6 +202,28 @@ export class Game {
     this.weapon = new Weapon(this.camera, this.effects, this.audio);
     this.weapon.setCollidables(this.arena.collidables);
     this.enemies = new EnemyManager(this.scene, this.effects);
+
+    // M3:战场互动道具 — 能量桶爆炸伤害敌人并可能波及玩家;补给舱给随机强化
+    this.fieldProps = new FieldProps(this.scene, {
+      onBarrelDestroyed: (pos) => {
+        this.audio.explosion();
+        this.player.addShake();
+        this.enemies.damageArea(pos, 3.4, 50 + this.enemies.wave * 10);
+        this.enemies.dropCredits(pos, 40 + this.enemies.wave * 8);
+        this.fieldProps.chainExplode(pos, 3.5);
+        const d = Math.hypot(
+          this.player.position.x - pos.x,
+          this.player.position.z - pos.z
+        );
+        if (d < 3) this.hazardDamage(18, false);
+      },
+      onPodCollected: (pos) => {
+        this.audio.pickup();
+        this.player.heal(20);
+        this.floatText.add(pos, '补给舱已开启', '#6dff5e', 0.9);
+        this.grantRandomBuff();
+      },
+    });
 
     this.hud = new Hud({
       onStart: () => {
@@ -371,9 +397,12 @@ export class Game {
     if (this.dailyMode) {
       const seed = hashString(todayKey());
       this.enemies.setRng(mulberry32(seed));
+      // M3:任务类型用独立派生种子,保证每日挑战可复现
+      this.enemies.setMissionSeed(seed);
       this.arena.setLayout(seed % ARENA_LAYOUT_NAMES.length);
     } else {
       this.enemies.setRng(null);
+      this.enemies.setMissionSeed(null);
       let idx = Math.floor(Math.random() * ARENA_LAYOUT_NAMES.length);
       if (idx === this.lastLayout) idx = (idx + 1) % ARENA_LAYOUT_NAMES.length;
       this.lastLayout = idx;
@@ -676,9 +705,11 @@ export class Game {
     this.effects.reset();
     this.floatText.reset();
     this.hazards.reset();
+    this.fieldProps.clear();
     this.player.hazardSlow = 1;
     this.hud.setCombo(null, 1);
     this.hud.setBoss(null, 1);
+    this.hud.setMission(null);
   }
 
   private blurActiveElement(): void {
@@ -1018,6 +1049,43 @@ export class Game {
       if (unlocked) {
         this.floatTextAtView(`商店解锁:${unlocked.name}`, '#ffd166');
       }
+      // M3:每波重建战场互动道具(能量桶必刷,补给舱第 2 波起非 Boss 波出现)
+      this.fieldProps.resetForWave(wave, () => this.enemies.nextRandom());
+      // 先清掉残留任务条;本波若触发任务,onMissionStart 会重新显示
+      this.hud.setMission(null);
+    };
+
+    // M3:任务事件 — 开始播报 + 一次性奖励结算
+    this.enemies.onMissionStart = (type) => {
+      const meta = MISSION_META[type];
+      this.hud.setMission({ name: meta.name, desc: meta.desc, color: meta.css });
+      this.audio.missionStart();
+      this.floatTextAtView(`任务:${meta.name} — ${meta.desc}`, meta.css);
+    };
+
+    this.enemies.onMissionEnd = (type, success, reason) => {
+      this.hud.setMission(null);
+      const meta = MISSION_META[type];
+      if (success) {
+        const w = this.enemies.wave;
+        let reward = 0;
+        let grantBuff = false;
+        if (type === 'bounty') reward = 250 + w * 50;
+        else if (type === 'domination') reward = 300 + w * 60;
+        else {
+          reward = 350 + w * 70;
+          grantBuff = true;
+        }
+        this.score += reward;
+        this.credits += reward;
+        this.audio.missionSuccess();
+        this.hud.waveBanner(`任务完成:${meta.name} +${reward}`);
+        this.floatTextAtView(`任务奖励 +${reward} 积分`, meta.css);
+        if (grantBuff) this.grantRandomBuff();
+      } else {
+        this.audio.missionFail();
+        this.hud.waveBanner(`任务失败:${reason}`);
+      }
     };
 
     this.enemies.onIntermission = (secondsLeft) => {
@@ -1345,6 +1413,8 @@ export class Game {
     this.hazardWarnTime = Math.max(0, this.hazardWarnTime - dt);
     this.hazardTickTime = Math.max(0, this.hazardTickTime - dt);
     this.hazards.tick(dt, p.position);
+    // M3:战场互动道具推进(补给舱拾取判定)
+    this.fieldProps.update(dt, p.position);
     this.effects.update(dt);
     this.floatText.update(dt);
 
@@ -1372,19 +1442,39 @@ export class Game {
     const boss = this.enemies.boss;
     this.hud.setBoss(boss ? boss.hp : null, boss ? boss.maxHp : 1);
 
+    // M3:任务指示条 — 进度/副文本/朝目标的相对方向箭头
+    const snap = this.enemies.missionSnapshot;
+    let missionBlip: { x: number; z: number; color: string } | null = null;
+    if (snap) {
+      let arrowAngle: number | null = null;
+      if (snap.target) {
+        const dx = snap.target.x - p.position.x;
+        const dz = snap.target.z - p.position.z;
+        const sin = Math.sin(p.yaw);
+        const cos = Math.cos(p.yaw);
+        const fwdComp = -sin * dx - cos * dz;
+        const rightComp = cos * dx - sin * dz;
+        arrowAngle = Math.atan2(rightComp, fwdComp);
+        missionBlip = { x: snap.target.x, z: snap.target.z, color: snap.color };
+      }
+      this.hud.updateMission(snap.frac, snap.sub, arrowAngle);
+    }
+
     this.hud.drawRadar(
       p.position.x,
       p.position.z,
       p.yaw,
       this.enemies.radarBlips,
-      this.enemies.dropPositions
+      this.enemies.dropPositions,
+      missionBlip
     );
   }
 
   private shoot(moving: boolean): void {
     const hits = this.weapon.tryShoot(
       this.camera,
-      this.enemies.enemyRoots(),
+      // M3:能量桶/补给舱也纳入射线检测
+      [...this.enemies.enemyRoots(), ...this.fieldProps.roots],
       moving
     );
     if (!hits) return;
@@ -1402,6 +1492,12 @@ export class Game {
     let headshot = false;
 
     for (const hit of hits) {
+      // M3:命中场景道具 — 能量桶累计伤害,打爆触发爆炸
+      if (hit.prop) {
+        this.audio.enemyHit();
+        this.fieldProps.damage(hit.prop, damage);
+        continue;
+      }
       if (!hit.enemy) continue;
       const crit = hit.head || (critChance > 0 && Math.random() < critChance);
       const dmg = damage * hit.damageMul * (crit ? 2 : 1);

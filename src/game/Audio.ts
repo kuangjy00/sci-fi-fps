@@ -216,6 +216,27 @@ export class AudioSystem {
     this.tone({ type: 'square', from: 1047, to: 1047, dur: 0.14, vol: 0.15, delay: 0.16 });
   }
 
+  /** M3:任务事件开始 — 双音警报。 */
+  missionStart(): void {
+    this.tone({ type: 'square', from: 660, to: 660, dur: 0.1, vol: 0.16 });
+    this.tone({ type: 'square', from: 880, to: 880, dur: 0.12, vol: 0.16, delay: 0.12 });
+    this.tone({ type: 'square', from: 660, to: 660, dur: 0.1, vol: 0.13, delay: 0.28 });
+  }
+
+  /** M3:任务成功 — 上行琶音。 */
+  missionSuccess(): void {
+    this.tone({ type: 'square', from: 523, to: 523, dur: 0.08, vol: 0.15 });
+    this.tone({ type: 'square', from: 659, to: 659, dur: 0.08, vol: 0.15, delay: 0.09 });
+    this.tone({ type: 'square', from: 784, to: 784, dur: 0.08, vol: 0.15, delay: 0.18 });
+    this.tone({ type: 'square', from: 1047, to: 1047, dur: 0.18, vol: 0.17, delay: 0.27 });
+  }
+
+  /** M3:任务失败 — 下行警示。 */
+  missionFail(): void {
+    this.tone({ type: 'sawtooth', from: 320, to: 160, dur: 0.25, vol: 0.18 });
+    this.tone({ type: 'sawtooth', from: 240, to: 110, dur: 0.3, vol: 0.15, delay: 0.18 });
+  }
+
   // ---------------- 自适应音乐(A4) ----------------
 
   get musicOn(): boolean {

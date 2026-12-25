@@ -142,6 +142,13 @@ export class Hud {
   private bossBarEl = document.getElementById('boss-bar') as HTMLElement;
   private bossFillEl = document.getElementById('boss-fill') as HTMLElement;
 
+  // M3:任务事件指示条
+  private missionHudEl = document.getElementById('mission-hud') as HTMLElement;
+  private missionNameEl = document.getElementById('mission-name') as HTMLElement;
+  private missionSubEl = document.getElementById('mission-sub') as HTMLElement;
+  private missionArrowEl = document.getElementById('mission-arrow') as HTMLElement;
+  private missionFillEl = document.getElementById('mission-fill') as HTMLElement;
+
   private radarCtx = (document.getElementById('radar') as HTMLCanvasElement).getContext('2d')!;
 
   private overlays: Record<
@@ -432,12 +439,45 @@ export class Hud {
     this.bossFillEl.style.width = `${Math.max(0, (hp / maxHp) * 100)}%`;
   }
 
+  /** M3:显示/隐藏任务指示条(info=null 隐藏)。 */
+  setMission(info: { name: string; desc: string; color: string } | null): void {
+    if (info === null) {
+      this.missionHudEl.classList.add('hidden');
+      return;
+    }
+    this.missionHudEl.classList.remove('hidden');
+    this.missionNameEl.textContent = `任务 · ${info.name}`;
+    this.missionNameEl.style.color = info.color;
+    this.missionArrowEl.style.color = info.color;
+    this.missionFillEl.style.background = info.color;
+    this.missionHudEl.title = info.desc;
+    this.missionSubEl.textContent = '';
+  }
+
+  /** M3:每帧更新任务进度/副文本/方向箭头角度(弧度,null=隐藏箭头)。 */
+  updateMission(frac: number, sub: string, arrowAngle: number | null): void {
+    this.missionFillEl.style.width = `${Math.round(
+      Math.max(0, Math.min(1, frac)) * 100
+    )}%`;
+    this.missionSubEl.textContent = sub;
+    if (arrowAngle === null) {
+      this.missionArrowEl.style.visibility = 'hidden';
+    } else {
+      this.missionArrowEl.style.visibility = 'visible';
+      // 箭头字形默认朝右,基准减 90° 让 0° 指向屏幕上方(正前方)
+      this.missionArrowEl.style.transform = `rotate(${
+        (arrowAngle * 180) / Math.PI - 90
+      }deg)`;
+    }
+  }
+
   drawRadar(
     playerX: number,
     playerZ: number,
     yaw: number,
     blips: RadarBlip[],
-    drops: DropPos[]
+    drops: DropPos[],
+    missionBlip: { x: number; z: number; color: string } | null = null
   ): void {
     const ctx = this.radarCtx;
     const size = 140;
@@ -483,6 +523,26 @@ export class Hud {
     };
 
     for (const d of drops) plot(d.x, d.z, '#2ee6c8', 2);
+    // M3:任务目标标记(菱形大点)
+    if (missionBlip) {
+      const dx = missionBlip.x - playerX;
+      const dz = missionBlip.z - playerZ;
+      const fwd = dx * -sin + dz * -cos;
+      const rgt = dx * cos + dz * -sin;
+      let sx = rgt * scale;
+      let sy = -fwd * scale;
+      const len = Math.hypot(sx, sy);
+      if (len > R) {
+        sx = (sx / len) * R;
+        sy = (sy / len) * R;
+      }
+      ctx.save();
+      ctx.translate(c + sx, c + sy);
+      ctx.rotate(Math.PI / 4);
+      ctx.fillStyle = missionBlip.color;
+      ctx.fillRect(-4, -4, 8, 8);
+      ctx.restore();
+    }
     for (const b of blips) {
       plot(
         b.x,
